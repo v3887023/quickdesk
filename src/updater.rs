@@ -2,7 +2,6 @@ use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use std::path::PathBuf;
 
-pub const GITHUB_REPO: &str = "v3887023/quickdesk";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES_API_URL: &str =
     "https://api.github.com/repos/v3887023/quickdesk/releases/latest";
