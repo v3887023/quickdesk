@@ -1,4 +1,12 @@
-pub fn patch_default_rdp_bytes(existing: Option<&[u8]>, hide_bar: bool) -> Vec<u8> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RdpClientOptions {
+    pub hide_bar: bool,
+    pub audio_mode: u8,
+    pub redirect_clipboard: bool,
+    pub redirect_drives: bool,
+}
+
+pub fn patch_default_rdp_bytes(existing: Option<&[u8]>, opts: RdpClientOptions) -> Vec<u8> {
     let text = match existing {
         Some(bytes) if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE => {
             let units: Vec<u16> = bytes[2..]
@@ -11,27 +19,42 @@ pub fn patch_default_rdp_bytes(existing: Option<&[u8]>, hide_bar: bool) -> Vec<u
         None => String::new(),
     };
 
-    let target_line = if hide_bar {
-        "displayconnectionbar:i:0"
-    } else {
-        "displayconnectionbar:i:1"
-    };
+    let audio_val = if opts.audio_mode <= 2 { opts.audio_mode } else { 0 };
+    let desired: [(&str, String); 4] = [
+        (
+            "displayconnectionbar:i:",
+            format!("displayconnectionbar:i:{}", if opts.hide_bar { 0 } else { 1 }),
+        ),
+        ("audiomode:i:", format!("audiomode:i:{}", audio_val)),
+        (
+            "redirectclipboard:i:",
+            format!("redirectclipboard:i:{}", if opts.redirect_clipboard { 1 } else { 0 }),
+        ),
+        (
+            "drivestoredirect:s:",
+            format!("drivestoredirect:s:{}", if opts.redirect_drives { "*" } else { "" }),
+        ),
+    ];
 
-    let mut replaced = false;
+    let mut seen = [false; 4];
     let mut lines: Vec<String> = text
         .lines()
         .map(|line| {
-            if line.trim_start().starts_with("displayconnectionbar:i:") {
-                replaced = true;
-                target_line.to_string()
-            } else {
-                line.trim_end_matches('\r').to_string()
+            let trimmed = line.trim_start();
+            for (idx, (prefix, replacement)) in desired.iter().enumerate() {
+                if trimmed.starts_with(prefix) {
+                    seen[idx] = true;
+                    return replacement.clone();
+                }
             }
+            line.trim_end_matches('\r').to_string()
         })
         .collect();
 
-    if !replaced {
-        lines.push(target_line.to_string());
+    for (idx, (_, replacement)) in desired.iter().enumerate() {
+        if !seen[idx] {
+            lines.push(replacement.clone());
+        }
     }
 
     let joined = format!("{}\r\n", lines.join("\r\n"));
@@ -59,7 +82,7 @@ mod win_impl {
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-        RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
+        RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
     };
 
     const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -107,7 +130,7 @@ mod win_impl {
             .unwrap_or_else(|_| PathBuf::from("."))
     }
 
-    pub fn apply_mstsc_connection_bar(hide_bar: bool) -> Result<()> {
+    pub fn apply_mstsc_options(opts: super::RdpClientOptions) -> Result<()> {
         let dir = resolve_documents_dir();
         if !dir.exists() {
             std::fs::create_dir_all(&dir)?;
@@ -117,13 +140,13 @@ mod win_impl {
             let mut f = OpenOptions::new().read(true).write(true).open(&path)?;
             let mut existing = Vec::new();
             f.read_to_end(&mut existing)?;
-            let patched = super::patch_default_rdp_bytes(Some(&existing), hide_bar);
+            let patched = super::patch_default_rdp_bytes(Some(&existing), opts);
             f.seek(SeekFrom::Start(0))?;
             f.set_len(0)?;
             f.write_all(&patched)?;
             f.flush()?;
         } else {
-            let patched = super::patch_default_rdp_bytes(None, hide_bar);
+            let patched = super::patch_default_rdp_bytes(None, opts);
             std::fs::write(&path, patched)?;
         }
         Ok(())
@@ -222,13 +245,74 @@ mod win_impl {
             result
         }
     }
+
+    fn read_hklm_dword(subkey_str: &str, name_str: &str) -> Option<u32> {
+        let subkey = to_wide(subkey_str);
+        let val_name = to_wide(name_str);
+        unsafe {
+            let mut hkey: HKEY = null_mut();
+            let rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut hkey);
+            if rc != 0 {
+                return None;
+            }
+            let mut val: u32 = 0;
+            let mut size: u32 = std::mem::size_of::<u32>() as u32;
+            let qrc = RegQueryValueExW(
+                hkey,
+                val_name.as_ptr(),
+                null_mut(),
+                null_mut(),
+                &mut val as *mut u32 as *mut u8,
+                &mut size,
+            );
+            let _ = RegCloseKey(hkey);
+            if qrc == 0 {
+                Some(val)
+            } else {
+                None
+            }
+        }
+    }
+
+    fn task_file_exists(name: &str) -> bool {
+        let path = format!(r"C:\Windows\System32\Tasks\QuickDesk\{}", name);
+        match std::fs::metadata(path) {
+            Ok(_) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+        }
+    }
+
+    pub fn is_rdp_60fps_enabled() -> bool {
+        read_hklm_dword(
+            r"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations",
+            "DWMFRAMEINTERVAL",
+        )
+        .map(|v| (1..=15).contains(&v))
+        .unwrap_or(false)
+    }
+
+    pub fn is_host_service_installed() -> bool {
+        task_file_exists("QuickDeskHostAgent")
+    }
+
+    pub fn is_rdp_gpu_enabled() -> bool {
+        let pol = r"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services";
+        let hw = read_hklm_dword(pol, "bEnumerateHWBeforeSW") == Some(1);
+        let avc = read_hklm_dword(pol, "AVCHardwareEncodePreferred") == Some(1);
+        hw && avc
+    }
+
+    pub fn is_rdp_disconnect_guard_enabled() -> bool {
+        PathBuf::from(r"C:\ProgramData\QuickDesk\rdp-disconnect-restore.ps1").exists()
+            || task_file_exists("RestoreConsoleOnRdpDisconnect")
+    }
 }
 
 #[cfg(not(windows))]
 mod win_impl {
     use anyhow::Result;
 
-    pub fn apply_mstsc_connection_bar(_hide_bar: bool) -> Result<()> {
+    pub fn apply_mstsc_options(_opts: super::RdpClientOptions) -> Result<()> {
         Ok(())
     }
 
@@ -242,6 +326,22 @@ mod win_impl {
 
     pub fn read_clipboard_text() -> Result<String> {
         Ok(String::new())
+    }
+
+    pub fn is_rdp_60fps_enabled() -> bool {
+        false
+    }
+
+    pub fn is_host_service_installed() -> bool {
+        false
+    }
+
+    pub fn is_rdp_gpu_enabled() -> bool {
+        false
+    }
+
+    pub fn is_rdp_disconnect_guard_enabled() -> bool {
+        false
     }
 }
 
@@ -262,15 +362,35 @@ mod tests {
 
     #[test]
     fn test_patch_default_rdp_bytes() {
-        let seed = patch_default_rdp_bytes(None, false);
-        assert!(decode_utf16le_bom(&seed).contains("displayconnectionbar:i:1"));
+        let seed = patch_default_rdp_bytes(
+            None,
+            RdpClientOptions {
+                hide_bar: false,
+                audio_mode: 0,
+                redirect_clipboard: true,
+                redirect_drives: false,
+            },
+        );
+        let seed_str = decode_utf16le_bom(&seed);
+        assert!(seed_str.contains("displayconnectionbar:i:1"));
+        assert!(seed_str.contains("audiomode:i:0"));
+        assert!(seed_str.contains("redirectclipboard:i:1"));
+        assert!(seed_str.contains("drivestoredirect:s:"));
 
-        let hidden = patch_default_rdp_bytes(Some(&seed), true);
-        let hidden_str = decode_utf16le_bom(&hidden);
-        assert!(hidden_str.contains("displayconnectionbar:i:0"));
-        assert!(!hidden_str.contains("displayconnectionbar:i:1"));
-
-        let shown = patch_default_rdp_bytes(Some(&hidden), false);
-        assert!(decode_utf16le_bom(&shown).contains("displayconnectionbar:i:1"));
+        let updated = patch_default_rdp_bytes(
+            Some(&seed),
+            RdpClientOptions {
+                hide_bar: true,
+                audio_mode: 2,
+                redirect_clipboard: false,
+                redirect_drives: true,
+            },
+        );
+        let updated_str = decode_utf16le_bom(&updated);
+        assert!(updated_str.contains("displayconnectionbar:i:0"));
+        assert!(!updated_str.contains("displayconnectionbar:i:1"));
+        assert!(updated_str.contains("audiomode:i:2"));
+        assert!(updated_str.contains("redirectclipboard:i:0"));
+        assert!(updated_str.contains("drivestoredirect:s:*"));
     }
 }

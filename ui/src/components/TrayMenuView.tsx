@@ -108,17 +108,31 @@ export function TrayMenuView() {
 
   const hostOnline = Boolean(snap?.host_online);
   const hostRunning = Boolean(snap?.host_running);
+  const controllerNames = Array.from(
+    new Set((snap?.active_host_sessions ?? []).map((s) => s.client_name).filter(Boolean))
+  );
+  const isControlled = controllerNames.length > 0;
 
   return (
     <div className="tray-shell">
       <div className="tray-card">
         <div className="tray-header">
           <div className="tray-header-left">
-            <span className={`tray-host-dot ${hostOnline ? "online" : hostRunning ? "pending" : ""}`} />
+            <span
+              className={`tray-host-dot ${
+                isControlled ? "controlled" : hostOnline ? "online" : hostRunning ? "pending" : ""
+              }`}
+            />
             <div className="tray-header-text">
               <span className="tray-title">QuickDesk</span>
               <span className="tray-sub">
-                {hostOnline ? "本机被控在线" : hostRunning ? "本机被控连接中" : "本机被控未启"}
+                {isControlled
+                  ? `正在被「${controllerNames.join("、")}」控制`
+                  : hostOnline
+                    ? "本机被控在线"
+                    : hostRunning
+                      ? "本机被控连接中"
+                      : "本机被控未启"}
               </span>
             </div>
           </div>

@@ -53,6 +53,7 @@ function OsIcon({ os }: { os: string }) {
 
 const QUICK_PRESETS = [
   { key: "fullscreen_auto", title: "自适应", sub: "匹配本机" },
+  { key: "multimon", title: "多屏", sub: "双屏 / 多显示器" },
   { key: "4k_fullscreen", title: "4K", sub: "3840×2160" },
   { key: "2k_fullscreen", title: "2K", sub: "2560×1440" },
   { key: "1080p_fullscreen", title: "1080P", sub: "1920×1080" },

@@ -1566,6 +1566,12 @@ body.tray-mode #root {
   box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
 }
 
+.tray-host-dot.controlled {
+  background: #6366f1;
+  opacity: 1;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22);
+}
+
 .tray-host-dot.pending {
   background: #f59e0b;
   opacity: 1;

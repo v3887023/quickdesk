@@ -17,15 +17,21 @@ import {
 import { api } from "../api";
 import type { AppSnapshot, UpdateProgress } from "../types";
 
+export type SettingsSection = "general" | "server" | "tools" | "about";
+
 interface SettingsViewProps {
   snap: AppSnapshot;
+  section: SettingsSection;
+  onChangeSection: (section: SettingsSection) => void;
   onToast: (kind: "info" | "success" | "warn" | "error", msg: string) => void;
 }
 
-type SettingsSection = "general" | "server" | "tools" | "about";
-
-export function SettingsView({ snap, onToast }: SettingsViewProps) {
-  const [section, setSection] = useState<SettingsSection>("general");
+export function SettingsView({
+  snap,
+  section,
+  onChangeSection,
+  onToast,
+}: SettingsViewProps) {
   const [pasteStr, setPasteStr] = useState("");
   const [idServer, setIdServer] = useState(snap.config.server.id_server);
   const [relayServer, setRelayServer] = useState(snap.config.server.relay_server);
@@ -70,6 +76,9 @@ export function SettingsView({ snap, onToast }: SettingsViewProps) {
     autoRefreshOnline?: boolean;
     autoCheckUpdate?: boolean;
     hideRdpBar?: boolean;
+    rdpAudioMode?: number;
+    rdpRedirectClipboard?: boolean;
+    rdpRedirectDrives?: boolean;
     theme?: string;
     autostart?: boolean;
   }) => {
@@ -79,6 +88,9 @@ export function SettingsView({ snap, onToast }: SettingsViewProps) {
         autoRefreshOnline: patch.autoRefreshOnline ?? snap.config.auto_refresh_online,
         autoCheckUpdate: patch.autoCheckUpdate ?? snap.config.auto_check_update,
         hideRdpBar: patch.hideRdpBar ?? snap.config.hide_rdp_bar,
+        rdpAudioMode: patch.rdpAudioMode ?? snap.config.rdp_audio_mode,
+        rdpRedirectClipboard: patch.rdpRedirectClipboard ?? snap.config.rdp_redirect_clipboard,
+        rdpRedirectDrives: patch.rdpRedirectDrives ?? snap.config.rdp_redirect_drives,
         theme: patch.theme ?? snap.config.theme,
         autostart: patch.autostart ?? snap.autostart_enabled,
       });
@@ -103,7 +115,7 @@ export function SettingsView({ snap, onToast }: SettingsViewProps) {
         <button
           type="button"
           className={`settings-nav-btn ${section === "general" ? "active" : ""}`}
-          onClick={() => setSection("general")}
+          onClick={() => onChangeSection("general")}
         >
           <Sliders size={14} strokeWidth={1.8} />
           <span>常规</span>
@@ -111,7 +123,7 @@ export function SettingsView({ snap, onToast }: SettingsViewProps) {
         <button
           type="button"
           className={`settings-nav-btn ${section === "server" ? "active" : ""}`}
-          onClick={() => setSection("server")}
+          onClick={() => onChangeSection("server")}
         >
           <Server size={14} strokeWidth={1.8} />
           <span>中继服务器</span>
@@ -119,7 +131,7 @@ export function SettingsView({ snap, onToast }: SettingsViewProps) {
         <button
           type="button"
           className={`settings-nav-btn ${section === "tools" ? "active" : ""}`}
-          onClick={() => setSection("tools")}
+          onClick={() => onChangeSection("tools")}
         >
           <Wrench size={14} strokeWidth={1.8} />
           <span>实用工具</span>
@@ -127,7 +139,7 @@ export function SettingsView({ snap, onToast }: SettingsViewProps) {
         <button
           type="button"
           className={`settings-nav-btn ${section === "about" ? "active" : ""}`}
-          onClick={() => setSection("about")}
+          onClick={() => onChangeSection("about")}
         >
           <Info size={14} strokeWidth={1.8} />
           <span>关于</span>
@@ -193,6 +205,22 @@ export function SettingsView({ snap, onToast }: SettingsViewProps) {
                   checked: snap.config.hide_rdp_bar,
                   onToggle: () => updateGeneral({ hideRdpBar: !snap.config.hide_rdp_bar }),
                 },
+                {
+                  label: "RDP 剪贴板共享",
+                  checked: snap.config.rdp_redirect_clipboard,
+                  onToggle: () =>
+                    updateGeneral({
+                      rdpRedirectClipboard: !snap.config.rdp_redirect_clipboard,
+                    }),
+                },
+                {
+                  label: "RDP 映射本机磁盘（便于传文件）",
+                  checked: snap.config.rdp_redirect_drives,
+                  onToggle: () =>
+                    updateGeneral({
+                      rdpRedirectDrives: !snap.config.rdp_redirect_drives,
+                    }),
+                },
               ].map((item) => (
                 <div
                   key={item.label}
@@ -218,6 +246,28 @@ export function SettingsView({ snap, onToast }: SettingsViewProps) {
                   </button>
                 </div>
               ))}
+
+              <div className="setting-row">
+                <span>RDP 声音播放</span>
+                <div className="segmented">
+                  {(
+                    [
+                      [0, "本地播放"],
+                      [2, "静音"],
+                      [1, "远端播放"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`seg-btn ${snap.config.rdp_audio_mode === val ? "active" : ""}`}
+                      onClick={() => updateGeneral({ rdpAudioMode: val })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         )}

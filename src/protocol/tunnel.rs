@@ -692,7 +692,7 @@ pub async fn start_local_forwarder(
                                 }
                                 tokio::select! {
                                     _ = child_cancel.cancelled() => {}
-                                    _ = tokio::io::copy_bidirectional(&mut local_tcp, &mut remote_tcp) => {}
+                                    _ = tokio::io::copy_bidirectional_with_sizes(&mut local_tcp, &mut remote_tcp, 64 * 1024, 64 * 1024) => {}
                                 }
                             }
                             Err(e) => {

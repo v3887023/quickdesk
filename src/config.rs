@@ -176,6 +176,12 @@ pub struct AppConfig {
     pub update_mirror_url: String,
     #[serde(default)]
     pub hide_rdp_bar: bool,
+    #[serde(default)]
+    pub rdp_audio_mode: u8,
+    #[serde(default = "default_true")]
+    pub rdp_redirect_clipboard: bool,
+    #[serde(default)]
+    pub rdp_redirect_drives: bool,
     #[serde(default = "default_theme")]
     pub theme: String,
     #[serde(default)]
@@ -247,6 +253,9 @@ impl Default for AppConfig {
             update_mirror_mode: default_update_mirror_mode(),
             update_mirror_url: String::new(),
             hide_rdp_bar: false,
+            rdp_audio_mode: 0,
+            rdp_redirect_clipboard: true,
+            rdp_redirect_drives: false,
             theme: default_theme(),
             groups: Vec::new(),
             window_width: 0,

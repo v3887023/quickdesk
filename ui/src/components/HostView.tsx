@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Copy, KeyRound, Play, Radio, ShieldCheck, Square, Trash2, Users } from "lucide-react";
 import { api } from "../api";
 import type { AppSnapshot } from "../types";
@@ -8,7 +9,11 @@ interface HostViewProps {
 }
 
 export function HostView({ snap, onToast }: HostViewProps) {
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const host = snap.config.host;
+  const controllerNames = Array.from(
+    new Set((snap.active_host_sessions ?? []).map((s) => s.client_name).filter(Boolean))
+  );
   const hasServer =
     Boolean(snap.config.server.id_server.trim()) && Boolean(snap.config.server.key.trim());
 
@@ -20,7 +25,12 @@ export function HostView({ snap, onToast }: HostViewProps) {
           <div className="card-title-row">
             <Radio size={15} style={{ color: "var(--text-muted)" }} />
             <span>本机被控</span>
-            {snap.host_online ? (
+            {controllerNames.length > 0 ? (
+              <span className="pill pill-indigo">
+                <span className="pill-dot" />
+                正在被「{controllerNames.join("、")}」控制
+              </span>
+            ) : snap.host_online ? (
               <span className="pill pill-green">
                 <span className="pill-dot" />
                 在线
@@ -124,54 +134,60 @@ export function HostView({ snap, onToast }: HostViewProps) {
           </div>
         </div>
         <div className="card-body">
-          <div className="setting-row">
-            <span>后台开机自启 (SYSTEM)</span>
-            <div style={{ display: "flex", gap: 6 }}>
+          {[
+            {
+              key: "autostart",
+              label: "后台开机自启 (SYSTEM)",
+              title: "注册为 SYSTEM 计划任务：开机尚未登录 Windows 锁屏界面时即可远程连接",
+              checked: snap.host_service_installed,
+              onToggle: () => api.installHostAutostart(!snap.host_service_installed),
+            },
+            {
+              key: "gpu",
+              label: "RDP 硬件加速 (GPU)",
+              title: "开启 Windows 远程桌面与 GPU 硬件编码（H.264 / AVC444），提升清晰度并降低 CPU 占用",
+              checked: snap.rdp_gpu_enabled,
+              onToggle: () => api.setRdpGpu(!snap.rdp_gpu_enabled),
+            },
+            {
+              key: "60fps",
+              label: "解锁 RDP 60 FPS",
+              title: "解除 Windows RDP 默认 30 FPS 帧率上限（重新连接或注销会话后生效）",
+              checked: snap.rdp_60fps_enabled,
+              onToggle: () => api.setRdp60Fps(!snap.rdp_60fps_enabled),
+            },
+            {
+              key: "guard",
+              label: "断开自动切回实体屏并锁屏",
+              title: "RDP 断开时自动把会话切回本机实体显示器并锁屏，避免回公司唤醒显示器时黑屏",
+              checked: snap.rdp_disconnect_guard_enabled,
+              onToggle: () => api.setRdpDisconnectGuard(!snap.rdp_disconnect_guard_enabled),
+            },
+          ].map((item) => (
+            <div key={item.key} className="setting-row" title={item.title}>
+              <span>{item.label}</span>
               <button
-                className="btn btn-sm"
+                type="button"
+                role="switch"
+                aria-checked={item.checked}
+                disabled={busyKey !== null}
+                className={`switch ${item.checked ? "on" : ""}`}
                 onClick={async () => {
+                  setBusyKey(item.key);
                   try {
-                    const msg = await api.installHostAutostart(true);
+                    const msg = await item.onToggle();
                     onToast("success", msg);
                   } catch (e) {
                     onToast("error", String(e));
+                  } finally {
+                    setBusyKey(null);
                   }
                 }}
               >
-                安装
-              </button>
-              <button
-                className="btn btn-sm"
-                onClick={async () => {
-                  try {
-                    const msg = await api.installHostAutostart(false);
-                    onToast("info", msg);
-                  } catch (e) {
-                    onToast("error", String(e));
-                  }
-                }}
-              >
-                卸载
+                <span className="switch-thumb" />
               </button>
             </div>
-          </div>
-
-          <div className="setting-row">
-            <span>RDP 硬件加速与断开防黑屏</span>
-            <button
-              className="btn btn-sm"
-              onClick={async () => {
-                try {
-                  const msg = await api.setupRdpGuard();
-                  onToast("success", msg);
-                } catch (e) {
-                  onToast("error", String(e));
-                }
-              }}
-            >
-              一键配置
-            </button>
-          </div>
+          ))}
         </div>
       </div>
 

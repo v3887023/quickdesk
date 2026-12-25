@@ -130,6 +130,7 @@ fn run_self_test_e2e() -> i32 {
                 on_log: Arc::new(|line| {
                     eprintln!("[host] {}", line);
                 }),
+                on_session_change: Arc::new(|_, _| {}),
             },
         ));
 
@@ -295,6 +296,7 @@ fn run_headless_agent(args: &[String]) -> i32 {
                         let _ = save_config(&g);
                     }),
                     on_log: Arc::new(|_| {}),
+                    on_session_change: Arc::new(|_, _| {}),
                 },
             )
             .await;
@@ -611,7 +613,9 @@ fn main() {
             commands::generate_pair_code,
             commands::remove_trusted_client,
             commands::install_host_autostart,
-            commands::setup_rdp_guard,
+            commands::set_rdp_gpu,
+            commands::set_rdp_disconnect_guard,
+            commands::set_rdp_60fps,
             commands::parse_rustdesk_config,
             commands::import_local_rustdesk,
             commands::save_server_settings,

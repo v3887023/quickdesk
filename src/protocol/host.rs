@@ -60,10 +60,19 @@ impl HostRuntimeState {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HostSessionInfo {
+    pub session_id: u64,
+    pub client_name: String,
+    pub port: i32,
+    pub started_ts: u64,
+}
+
 pub struct HostCallbacks {
     pub on_status: Arc<dyn Fn(bool, String) + Send + Sync>,
     pub on_paired: Arc<dyn Fn(TrustedClient) + Send + Sync>,
     pub on_log: Arc<dyn Fn(String) + Send + Sync>,
+    pub on_session_change: Arc<dyn Fn(u64, Option<HostSessionInfo>) + Send + Sync>,
 }
 
 /// Start the QuickDesk Host agent loop: registers with `hbbs` over UDP 21116,
@@ -239,6 +248,7 @@ pub async fn run_host_agent(
                         let cancel_c = cancel.clone();
                         let on_paired = callbacks.on_paired.clone();
                         let on_log = callbacks.on_log.clone();
+                        let on_session_change = callbacks.on_session_change.clone();
                         tokio::spawn(async move {
                             if let Err(e) = handle_incoming_relay(
                                 server_c,
@@ -248,6 +258,7 @@ pub async fn run_host_agent(
                                 cancel_c,
                                 on_paired,
                                 on_log.clone(),
+                                on_session_change,
                             )
                             .await
                             {
@@ -319,6 +330,7 @@ async fn handle_incoming_relay(
     cancel: CancellationToken,
     on_paired: Arc<dyn Fn(TrustedClient) + Send + Sync>,
     on_log: Arc<dyn Fn(String) + Send + Sync>,
+    on_session_change: Arc<dyn Fn(u64, Option<HostSessionInfo>) + Send + Sync>,
 ) -> Result<()> {
     let (host_id, host_sk, hostname) = {
         let g = shared.lock().unwrap();
@@ -564,9 +576,38 @@ async fn handle_incoming_relay(
         client_label, pf.port
     ));
 
+    struct SessionGuard {
+        session_id: u64,
+        cb: Arc<dyn Fn(u64, Option<HostSessionInfo>) + Send + Sync>,
+    }
+    impl Drop for SessionGuard {
+        fn drop(&mut self) {
+            (self.cb)(self.session_id, None);
+        }
+    }
+
+    let sid = rand::random::<u64>();
+    let started_ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    (on_session_change)(
+        sid,
+        Some(HostSessionInfo {
+            session_id: sid,
+            client_name: client_label.clone(),
+            port: pf.port,
+            started_ts,
+        }),
+    );
+    let _session_guard = SessionGuard {
+        session_id: sid,
+        cb: on_session_change,
+    };
+
     tokio::select! {
         _ = cancel.cancelled() => {}
-        _ = tokio::io::copy_bidirectional(&mut local_target, &mut remote_tcp) => {}
+        _ = tokio::io::copy_bidirectional_with_sizes(&mut local_target, &mut remote_tcp, 64 * 1024, 64 * 1024) => {}
     }
 
     Ok(())

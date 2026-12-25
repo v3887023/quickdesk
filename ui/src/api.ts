@@ -40,7 +40,10 @@ export const api = {
     invoke<void>("remove_trusted_client", { publicKey }),
   installHostAutostart: (install: boolean) =>
     invoke<string>("install_host_autostart", { install }),
-  setupRdpGuard: () => invoke<string>("setup_rdp_guard"),
+  setRdpGpu: (enabled: boolean) => invoke<string>("set_rdp_gpu", { enabled }),
+  setRdpDisconnectGuard: (enabled: boolean) =>
+    invoke<string>("set_rdp_disconnect_guard", { enabled }),
+  setRdp60Fps: (enabled: boolean) => invoke<string>("set_rdp_60fps", { enabled }),
   parseRustdeskConfig: (encoded: string) =>
     invoke<ServerConfig>("parse_rustdesk_config", { encoded }),
   importLocalRustdesk: () => invoke<ServerConfig>("import_local_rustdesk"),
@@ -51,6 +54,9 @@ export const api = {
     autoRefreshOnline: boolean;
     autoCheckUpdate: boolean;
     hideRdpBar: boolean;
+    rdpAudioMode: number;
+    rdpRedirectClipboard: boolean;
+    rdpRedirectDrives: boolean;
     theme: string;
     autostart: boolean;
   }) => invoke<void>("update_general_settings", params),
@@ -105,6 +111,8 @@ export function presetLabel(devOrPreset: string | DeviceConfig): string {
   switch (preset) {
     case "fullscreen_auto":
       return "自适应";
+    case "multimon":
+      return "多屏";
     case "4k_fullscreen":
       return "4K";
     case "2k_fullscreen":

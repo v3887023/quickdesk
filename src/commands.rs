@@ -12,12 +12,17 @@ use crate::config::{
     parse_rustdesk_config_str, save_config, unix_now_secs, AppConfig, DeviceConfig, ServerConfig,
 };
 use crate::launcher::{
-    install_windows_agent_autostart, launch_device, setup_windows_rdp_guard, stop_all_tunnels,
-    stop_device_tunnel, ConnPhase, TunnelMap,
+    install_windows_agent_autostart, launch_device, set_windows_rdp_60fps,
+    set_windows_rdp_disconnect_guard, set_windows_rdp_gpu, stop_all_tunnels, stop_device_tunnel,
+    ConnPhase, TunnelMap,
 };
-use crate::platform::{apply_mstsc_connection_bar, is_user_autostart_enabled, set_user_autostart};
+use crate::platform::{
+    apply_mstsc_options, is_host_service_installed, is_rdp_60fps_enabled,
+    is_rdp_disconnect_guard_enabled, is_rdp_gpu_enabled, is_user_autostart_enabled,
+    set_user_autostart, RdpClientOptions,
+};
 use crate::protocol::host::{
-    make_host_runtime_state, run_host_agent, HostCallbacks, HostRuntimeState,
+    make_host_runtime_state, run_host_agent, HostCallbacks, HostRuntimeState, HostSessionInfo,
 };
 use crate::protocol::tunnel::{pair_with_host, query_online_states};
 use crate::updater::{
@@ -45,8 +50,13 @@ pub struct AppSnapshot {
     pub host_running: bool,
     pub host_status: String,
     pub host_logs: Vec<String>,
+    pub active_host_sessions: Vec<HostSessionInfo>,
     pub active_pair_code: Option<PairCodeInfo>,
     pub autostart_enabled: bool,
+    pub host_service_installed: bool,
+    pub rdp_gpu_enabled: bool,
+    pub rdp_60fps_enabled: bool,
+    pub rdp_disconnect_guard_enabled: bool,
     pub app_version: String,
     pub latest_update: Option<UpdateInfo>,
     pub update_checking: bool,
@@ -77,6 +87,7 @@ pub struct AppBackend {
     pub host_online: AtomicBool,
     pub host_status: Mutex<String>,
     pub host_logs: Mutex<Vec<String>>,
+    pub active_host_sessions: Mutex<Vec<HostSessionInfo>>,
     pub host_runtime: Arc<Mutex<HostRuntimeState>>,
     pub host_cancel: Mutex<Option<CancellationToken>>,
     pub bg_cancel: CancellationToken,
@@ -119,6 +130,7 @@ impl AppBackend {
                 "未启动（开启后本机无需安装 RustDesk 即可被配对远控）".to_string(),
             ),
             host_logs: Mutex::new(Vec::new()),
+            active_host_sessions: Mutex::new(Vec::new()),
             host_runtime,
             host_cancel: Mutex::new(None),
             bg_cancel: CancellationToken::new(),
@@ -158,8 +170,13 @@ impl AppBackend {
             host_running: self.host_cancel.lock().unwrap().is_some(),
             host_status: self.host_status.lock().unwrap().clone(),
             host_logs: self.host_logs.lock().unwrap().clone(),
+            active_host_sessions: self.active_host_sessions.lock().unwrap().clone(),
             active_pair_code,
             autostart_enabled: is_user_autostart_enabled(),
+            host_service_installed: is_host_service_installed(),
+            rdp_gpu_enabled: is_rdp_gpu_enabled(),
+            rdp_60fps_enabled: is_rdp_60fps_enabled(),
+            rdp_disconnect_guard_enabled: is_rdp_disconnect_guard_enabled(),
             app_version: current_version().to_string(),
             latest_update: self.latest_update.lock().unwrap().clone(),
             update_checking: self.update_checking.load(Ordering::SeqCst),
@@ -171,6 +188,7 @@ impl AppBackend {
         if let Some(c) = self.host_cancel.lock().unwrap().take() {
             c.cancel();
         }
+        self.active_host_sessions.lock().unwrap().clear();
         stop_all_tunnels(&self.tunnels);
     }
 }
@@ -204,7 +222,15 @@ pub fn rebuild_tray_menu(app: &AppHandle, backend: &AppBackend) {
         .iter()
         .filter(|d| *snap.online.get(&d.peer_id).unwrap_or(&false))
         .count();
-    let tooltip = if snap.host_online {
+    let tooltip = if !snap.active_host_sessions.is_empty() {
+        let mut names: Vec<String> = Vec::new();
+        for s in &snap.active_host_sessions {
+            if !names.contains(&s.client_name) {
+                names.push(s.client_name.clone());
+            }
+        }
+        format!("QuickDesk · 正在被「{}」控制", names.join("、"))
+    } else if snap.host_online {
         format!("QuickDesk · 本机被控在线 · {} 台设备在线", online_count)
     } else {
         format!("QuickDesk · {} 台设备在线", online_count)
@@ -468,6 +494,8 @@ pub fn start_host_impl(app: &AppHandle, backend: &Arc<AppBackend>) -> Result<(),
     let back_l = backend.clone();
     let app_e = app.clone();
     let back_e = backend.clone();
+    let app_sess = app.clone();
+    let back_sess = backend.clone();
     let host_rt = backend.host_runtime.clone();
 
     tauri::async_runtime::spawn(async move {
@@ -504,6 +532,16 @@ pub fn start_host_impl(app: &AppHandle, backend: &Arc<AppBackend>) -> Result<(),
                     }
                     emit_state_and_tray(&app_l, &back_l);
                 }),
+                on_session_change: Arc::new(move |sid, maybe_info| {
+                    {
+                        let mut list = back_sess.active_host_sessions.lock().unwrap();
+                        list.retain(|s| s.session_id != sid);
+                        if let Some(info) = maybe_info {
+                            list.push(info);
+                        }
+                    }
+                    emit_state_and_tray(&app_sess, &back_sess);
+                }),
             },
         )
         .await;
@@ -523,6 +561,7 @@ pub fn stop_host_impl(app: &AppHandle, backend: &AppBackend, persist_disabled: b
     if let Some(c) = backend.host_cancel.lock().unwrap().take() {
         c.cancel();
     }
+    backend.active_host_sessions.lock().unwrap().clear();
     backend.host_online.store(false, Ordering::SeqCst);
     *backend.host_status.lock().unwrap() = "已停止".to_string();
     if persist_disabled {
@@ -825,19 +864,59 @@ pub fn remove_trusted_client(
 }
 
 #[tauri::command]
-pub async fn install_host_autostart(install: bool) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || install_windows_agent_autostart(install))
+pub async fn install_host_autostart(
+    app: AppHandle,
+    backend: State<'_, Arc<AppBackend>>,
+    install: bool,
+) -> Result<String, String> {
+    let msg = tokio::task::spawn_blocking(move || install_windows_agent_autostart(install))
         .await
         .map_err(|e| format!("{}", e))?
-        .map_err(|e| format!("{}", e))
+        .map_err(|e| format!("{}", e))?;
+    emit_state_and_tray(&app, &backend);
+    Ok(msg)
 }
 
 #[tauri::command]
-pub async fn setup_rdp_guard() -> Result<String, String> {
-    tokio::task::spawn_blocking(setup_windows_rdp_guard)
+pub async fn set_rdp_gpu(
+    app: AppHandle,
+    backend: State<'_, Arc<AppBackend>>,
+    enabled: bool,
+) -> Result<String, String> {
+    let msg = tokio::task::spawn_blocking(move || set_windows_rdp_gpu(enabled))
         .await
         .map_err(|e| format!("{}", e))?
-        .map_err(|e| format!("{}", e))
+        .map_err(|e| format!("{}", e))?;
+    emit_state_and_tray(&app, &backend);
+    Ok(msg)
+}
+
+#[tauri::command]
+pub async fn set_rdp_disconnect_guard(
+    app: AppHandle,
+    backend: State<'_, Arc<AppBackend>>,
+    enabled: bool,
+) -> Result<String, String> {
+    let msg = tokio::task::spawn_blocking(move || set_windows_rdp_disconnect_guard(enabled))
+        .await
+        .map_err(|e| format!("{}", e))?
+        .map_err(|e| format!("{}", e))?;
+    emit_state_and_tray(&app, &backend);
+    Ok(msg)
+}
+
+#[tauri::command]
+pub async fn set_rdp_60fps(
+    app: AppHandle,
+    backend: State<'_, Arc<AppBackend>>,
+    enabled: bool,
+) -> Result<String, String> {
+    let msg = tokio::task::spawn_blocking(move || set_windows_rdp_60fps(enabled))
+        .await
+        .map_err(|e| format!("{}", e))?
+        .map_err(|e| format!("{}", e))?;
+    emit_state_and_tray(&app, &backend);
+    Ok(msg)
 }
 
 #[tauri::command]
@@ -890,6 +969,9 @@ pub fn update_general_settings(
     auto_refresh_online: bool,
     auto_check_update: bool,
     hide_rdp_bar: bool,
+    rdp_audio_mode: u8,
+    rdp_redirect_clipboard: bool,
+    rdp_redirect_drives: bool,
     theme: String,
     autostart: bool,
 ) -> Result<(), String> {
@@ -897,12 +979,16 @@ pub fn update_general_settings(
     if autostart != cur_auto {
         set_user_autostart(autostart).map_err(|e| format!("{}", e))?;
     }
+    let audio = if rdp_audio_mode <= 2 { rdp_audio_mode } else { 0 };
     {
         let mut g = backend.config.lock().unwrap();
         g.minimize_to_tray = minimize_to_tray;
         g.auto_refresh_online = auto_refresh_online;
         g.auto_check_update = auto_check_update;
         g.hide_rdp_bar = hide_rdp_bar;
+        g.rdp_audio_mode = audio;
+        g.rdp_redirect_clipboard = rdp_redirect_clipboard;
+        g.rdp_redirect_drives = rdp_redirect_drives;
         g.theme = if theme == "dark" {
             "dark".to_string()
         } else {
@@ -910,7 +996,12 @@ pub fn update_general_settings(
         };
         save_config(&g).map_err(|e| format!("{}", e))?;
     }
-    let _ = apply_mstsc_connection_bar(hide_rdp_bar);
+    let _ = apply_mstsc_options(RdpClientOptions {
+        hide_bar: hide_rdp_bar,
+        audio_mode: audio,
+        redirect_clipboard: rdp_redirect_clipboard,
+        redirect_drives: rdp_redirect_drives,
+    });
     emit_state_and_tray(&app, &backend);
     Ok(())
 }

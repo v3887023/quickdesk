@@ -10,12 +10,13 @@ import {
   ManageGroupsModal,
   UpdateModal,
 } from "./components/Modals";
-import { SettingsView } from "./components/SettingsView";
+import { SettingsView, type SettingsSection } from "./components/SettingsView";
 import type { AppSnapshot, DeviceConfig, NavTab, ToastMessage } from "./types";
 
 export function App() {
   const [snap, setSnap] = useState<AppSnapshot | null>(null);
   const [tab, setTab] = useState<NavTab>("devices");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [deviceModal, setDeviceModal] = useState<{ open: boolean; editing: DeviceConfig | null }>({
@@ -132,6 +133,10 @@ export function App() {
   const totalCount = snap.config.devices.length;
   const onlineCount = snap.config.devices.filter((d) => snap.online[d.peer_id]).length;
   const connCount = Object.values(snap.connected).filter(Boolean).length;
+  const controllerNames = Array.from(
+    new Set((snap.active_host_sessions ?? []).map((s) => s.client_name).filter(Boolean))
+  );
+  const isControlled = controllerNames.length > 0;
 
   return (
     <div className="app-shell">
@@ -152,7 +157,12 @@ export function App() {
             >
               <Radio size={14} strokeWidth={1.8} />
               <span>本机被控</span>
-              {snap.host_online && <span className="nav-live-dot" />}
+              {(isControlled || snap.host_online) && (
+                <span
+                  className="nav-live-dot"
+                  style={isControlled ? { background: "#6366f1" } : undefined}
+                />
+              )}
             </button>
             <button
               className={`top-nav-btn ${tab === "settings" ? "active" : ""}`}
@@ -198,12 +208,22 @@ export function App() {
               onEditDevice={(dev) => setDeviceModal({ open: true, editing: dev })}
               onAskDelete={setDeleteTarget}
               onOpenManageGroups={() => setManageGroupsOpen(true)}
-              onOpenSettingsTab={() => setTab("settings")}
+              onOpenSettingsTab={() => {
+                setSettingsSection("server");
+                setTab("settings");
+              }}
               onToast={pushToast}
             />
           )}
           {tab === "host" && <HostView snap={snap} onToast={pushToast} />}
-          {tab === "settings" && <SettingsView snap={snap} onToast={pushToast} />}
+          {tab === "settings" && (
+            <SettingsView
+              snap={snap}
+              section={settingsSection}
+              onChangeSection={setSettingsSection}
+              onToast={pushToast}
+            />
+          )}
         </div>
       </main>
 
@@ -214,7 +234,10 @@ export function App() {
             type="button"
             className="statusbar-btn"
             title="前往服务器设置"
-            onClick={() => setTab("settings")}
+            onClick={() => {
+              setSettingsSection("server");
+              setTab("settings");
+            }}
           >
             <span
               className="nav-live-dot"
@@ -236,9 +259,19 @@ export function App() {
           >
             <span
               className="nav-live-dot"
-              style={{ background: snap.host_online ? "#22c55e" : "var(--text-muted)" }}
+              style={{
+                background: isControlled
+                  ? "#6366f1"
+                  : snap.host_online
+                    ? "#22c55e"
+                    : "var(--text-muted)",
+              }}
             />
-            <span>本机被控: {snap.host_online ? "在线" : "未启动"}</span>
+            <span>
+              {isControlled
+                ? `正在被「${controllerNames.join("、")}」控制`
+                : `本机被控: ${snap.host_online ? "在线" : "未启动"}`}
+            </span>
           </button>
         </div>
 

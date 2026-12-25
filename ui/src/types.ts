@@ -57,6 +57,9 @@ export interface AppConfig {
   update_mirror_mode: "auto" | "direct" | "custom" | string;
   update_mirror_url: string;
   hide_rdp_bar: boolean;
+  rdp_audio_mode: number;
+  rdp_redirect_clipboard: boolean;
+  rdp_redirect_drives: boolean;
   theme: "light" | "dark" | string;
   groups: string[];
   window_width?: number;
@@ -92,6 +95,13 @@ export interface UpdateProgress {
   stage: string;
 }
 
+export interface HostSessionInfo {
+  session_id: number;
+  client_name: string;
+  port: number;
+  started_ts: number;
+}
+
 export interface AppSnapshot {
   config: AppConfig;
   online: Record<string, boolean>;
@@ -105,8 +115,13 @@ export interface AppSnapshot {
   host_running: boolean;
   host_status: string;
   host_logs: string[];
+  active_host_sessions: HostSessionInfo[];
   active_pair_code: PairCodeInfo | null;
   autostart_enabled: boolean;
+  host_service_installed: boolean;
+  rdp_gpu_enabled: boolean;
+  rdp_60fps_enabled: boolean;
+  rdp_disconnect_guard_enabled: boolean;
   app_version: string;
   latest_update: UpdateInfo | null;
   update_checking: boolean;

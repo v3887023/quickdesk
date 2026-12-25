@@ -465,6 +465,7 @@ export function DeviceModal({
                     onChange={(e) => setRdpPreset(e.target.value)}
                   >
                     <option value="fullscreen_auto">自适应（匹配当前显示器）</option>
+                    <option value="multimon">多屏全屏（双屏 / 多显示器）</option>
                     <option value="4k_fullscreen">4K (3840×2160)</option>
                     <option value="2k_fullscreen">2K (2560×1440)</option>
                     <option value="1080p_fullscreen">1080P (1920×1080)</option>

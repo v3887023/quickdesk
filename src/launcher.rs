@@ -151,7 +151,12 @@ pub async fn launch_device(
             None,
         );
 
-        let _ = crate::platform::apply_mstsc_connection_bar(cfg.hide_rdp_bar);
+        let _ = crate::platform::apply_mstsc_options(crate::platform::RdpClientOptions {
+            hide_bar: cfg.hide_rdp_bar,
+            audio_mode: cfg.rdp_audio_mode,
+            redirect_clipboard: cfg.rdp_redirect_clipboard,
+            redirect_drives: cfg.rdp_redirect_drives,
+        });
         let mstsc_bin = if std::path::Path::new(r"C:\Windows\System32\mstsc.exe").exists() {
             r"C:\Windows\System32\mstsc.exe"
         } else {
@@ -325,8 +330,73 @@ schtasks.exe /Delete /F /TN "\QuickDesk\QuickDeskHostAgent" 2>$null
     })
 }
 
-/// One-click RDP setup for colleagues: enables RDP + GPU hardware acceleration + auto console restore on disconnect.
-pub fn setup_windows_rdp_guard() -> Result<String> {
+fn run_elevated_ps_script(file_name: &str, script: &str) -> Result<()> {
+    let script_path = std::env::temp_dir().join(file_name);
+    std::fs::write(&script_path, script)?;
+    let status = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!(
+                "Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}'",
+                script_path.display()
+            ),
+        ])
+        .status()?;
+    let _ = std::fs::remove_file(&script_path);
+    if !status.success() {
+        bail!("管理员授权被取消或执行失败");
+    }
+    Ok(())
+}
+
+/// Enable or disable Windows RDP + GPU hardware acceleration (triggers UAC).
+pub fn set_windows_rdp_gpu(enabled: bool) -> Result<String> {
+    let script = if enabled {
+        r#"
+$ErrorActionPreference = 'Stop'
+Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0 -Force
+Enable-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue
+Enable-NetFirewallRule -DisplayGroup '远程桌面' -ErrorAction SilentlyContinue
+
+$pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+if (-not (Test-Path $pol)) { New-Item -Path $pol -Force | Out-Null }
+Set-ItemProperty -Path $pol -Name 'bEnumerateHWBeforeSW' -Value 1 -Type DWord -Force
+Set-ItemProperty -Path $pol -Name 'AVCHardwareEncodePreferred' -Value 1 -Type DWord -Force
+Set-ItemProperty -Path $pol -Name 'AVC444ModePreferred' -Value 1 -Type DWord -Force
+"#
+    } else {
+        r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+if (Test-Path $pol) {
+    Remove-ItemProperty -Path $pol -Name 'bEnumerateHWBeforeSW','AVCHardwareEncodePreferred','AVC444ModePreferred' -ErrorAction SilentlyContinue
+}
+"#
+    };
+    run_elevated_ps_script("quickdesk_rdp_gpu.ps1", script)?;
+    Ok(if enabled {
+        "已开启 RDP 与 GPU 硬件加速".to_string()
+    } else {
+        "已关闭 RDP GPU 硬件加速策略".to_string()
+    })
+}
+
+/// Install or uninstall auto console restore + lock on RDP disconnect (triggers UAC).
+pub fn set_windows_rdp_disconnect_guard(enabled: bool) -> Result<String> {
+    if !enabled {
+        let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+& C:\Windows\System32\schtasks.exe /Delete /F /TN "\QuickDesk\RestoreConsoleOnRdpDisconnect" 2>$null
+& C:\Windows\System32\schtasks.exe /Delete /F /TN "\QuickDesk\LockConsoleSession" 2>$null
+if (Test-Path 'C:\ProgramData\QuickDesk') {
+    Remove-Item 'C:\ProgramData\QuickDesk' -Recurse -Force -ErrorAction SilentlyContinue
+}
+"#;
+        run_elevated_ps_script("quickdesk_rdp_guard_off.ps1", script)?;
+        return Ok("已关闭断开自动切回实体屏与锁屏".to_string());
+    }
+
     let whoami = std::process::Command::new("whoami")
         .output()
         .ok()
@@ -342,7 +412,6 @@ pub fn setup_windows_rdp_guard() -> Result<String> {
             }
         });
     let escaped_user = whoami.replace('\'', "''");
-    let script_path = std::env::temp_dir().join("quickdesk_rdp_guard.ps1");
     let script = format!(
         r#"
 $ErrorActionPreference = 'Stop'
@@ -352,19 +421,6 @@ if ([string]::IsNullOrWhiteSpace($user)) {{
 }}
 $shortUser = ($user -split '\\')[-1]
 
-# 1. Enable Windows RDP
-Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0 -Force
-Enable-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue
-Enable-NetFirewallRule -DisplayGroup '远程桌面' -ErrorAction SilentlyContinue
-
-# 2. Enable GPU hardware acceleration + H.264/AVC 444 for RDP
-$pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
-if (-not (Test-Path $pol)) {{ New-Item -Path $pol -Force | Out-Null }}
-Set-ItemProperty -Path $pol -Name 'bEnumerateHWBeforeSW' -Value 1 -Type DWord -Force
-Set-ItemProperty -Path $pol -Name 'AVCHardwareEncodePreferred' -Value 1 -Type DWord -Force
-Set-ItemProperty -Path $pol -Name 'AVC444ModePreferred' -Value 1 -Type DWord -Force
-
-# 3. Install auto restore console + lock on RDP disconnect
 $progDir = 'C:\ProgramData\QuickDesk'
 if (-not (Test-Path $progDir)) {{ New-Item -Path $progDir -ItemType Directory -Force | Out-Null }}
 $restoreScript = @"
@@ -420,6 +476,29 @@ Remove-Item $f1, $f2 -Force -ErrorAction SilentlyContinue
 "#,
         user = escaped_user
     );
+    run_elevated_ps_script("quickdesk_rdp_guard_on.ps1", &script)?;
+    Ok("已开启断开自动切回实体屏并锁屏".to_string())
+}
+
+/// Enable or disable 60 FPS RDP frame interval (`DWMFRAMEINTERVAL = 15`, triggers UAC).
+pub fn set_windows_rdp_60fps(enabled: bool) -> Result<String> {
+    let script_path = std::env::temp_dir().join("quickdesk_rdp_60fps.ps1");
+    let script = if enabled {
+        r#"
+$ErrorActionPreference = 'Stop'
+$ws = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations'
+if (-not (Test-Path $ws)) { New-Item -Path $ws -Force | Out-Null }
+Set-ItemProperty -Path $ws -Name 'DWMFRAMEINTERVAL' -Value 15 -Type DWord -Force
+"#
+    } else {
+        r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$ws = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations'
+if (Test-Path $ws) {
+    Remove-ItemProperty -Path $ws -Name 'DWMFRAMEINTERVAL' -ErrorAction SilentlyContinue
+}
+"#
+    };
     std::fs::write(&script_path, script)?;
     let status = std::process::Command::new("powershell.exe")
         .args([
@@ -435,7 +514,11 @@ Remove-Item $f1, $f2 -Force -ErrorAction SilentlyContinue
     if !status.success() {
         bail!("管理员授权被取消或执行失败");
     }
-    Ok("已完成：开启 RDP + GPU 硬件编码 + 断开自动切回实体屏并锁屏".to_string())
+    Ok(if enabled {
+        "已解锁 RDP 60 FPS（重新连接或注销会话后生效）".to_string()
+    } else {
+        "已恢复默认 30 FPS（重新连接后生效）".to_string()
+    })
 }
 
 pub fn build_mstsc_args(bind_ip: &str, bound_port: u16, device: &DeviceConfig) -> Vec<String> {
@@ -455,6 +538,9 @@ pub fn build_mstsc_args(bind_ip: &str, bound_port: u16, device: &DeviceConfig) -
             args.push("/w:1920".to_string());
             args.push("/h:1080".to_string());
             args.push("/f".to_string());
+        }
+        "multimon" => {
+            args.push("/multimon".to_string());
         }
         "custom" => {
             if device.rdp_width >= 640 && device.rdp_height >= 480 {
@@ -520,6 +606,10 @@ mod tests {
         assert_eq!(
             build_mstsc_args("127.0.0.1", 13389, &sample_dev("fullscreen_auto", 0, 0, true)),
             vec!["/v:127.0.0.1:13389", "/f"]
+        );
+        assert_eq!(
+            build_mstsc_args("127.0.0.1", 13389, &sample_dev("multimon", 0, 0, true)),
+            vec!["/v:127.0.0.1:13389", "/multimon"]
         );
     }
 }
