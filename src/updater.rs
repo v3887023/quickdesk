@@ -9,10 +9,93 @@ pub const RELEASES_LATEST_URL: &str =
 pub const RELEASES_PAGE_URL: &str = "https://github.com/v3887023/quickdesk/releases";
 
 pub const BUILTIN_MIRRORS: &[(&str, &str)] = &[
+    ("hk.gh-proxy.org", "https://hk.gh-proxy.org/"),
+    ("gh-proxy.org", "https://gh-proxy.org/"),
+    ("cdn.gh-proxy.org", "https://cdn.gh-proxy.org/"),
+    ("hk.gh-proxy.com", "https://hk.gh-proxy.com/"),
+    ("edgeone.gh-proxy.com", "https://edgeone.gh-proxy.com/"),
     ("ghproxy.net", "https://ghproxy.net/"),
     ("gh-proxy.com", "https://gh-proxy.com/"),
-    ("hk.gh-proxy.com", "https://hk.gh-proxy.com/"),
 ];
+
+pub const CHECK_LATEST_MIRRORS: &[(&str, &str)] = &[
+    ("ghproxy.net", "https://ghproxy.net/"),
+    ("gh-proxy.com", "https://gh-proxy.com/"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadCandidate {
+    pub label: String,
+    pub url: String,
+    pub use_system_proxy: bool,
+}
+
+pub fn build_download_candidates(
+    download_url: &str,
+    mirror_mode: &str,
+    custom_mirror: &str,
+) -> Vec<DownloadCandidate> {
+    let custom_trimmed = custom_mirror.trim();
+    match mirror_mode {
+        "direct" => vec![DownloadCandidate {
+            label: "GitHub 直连".to_string(),
+            url: download_url.to_string(),
+            use_system_proxy: true,
+        }],
+        "custom" if custom_trimmed.starts_with("https://") => vec![
+            DownloadCandidate {
+                label: "自定义镜像".to_string(),
+                url: apply_mirror_prefix(custom_trimmed, download_url),
+                use_system_proxy: true,
+            },
+            DownloadCandidate {
+                label: "GitHub 直连".to_string(),
+                url: download_url.to_string(),
+                use_system_proxy: true,
+            },
+        ],
+        _ => {
+            // Wave 1 (first 5 racers): hk.gh-proxy.org, gh-proxy.org, GitHub direct, cdn.gh-proxy.org, hk.gh-proxy.com
+            // Wave 2 (backup): edgeone.gh-proxy.com, ghproxy.net, gh-proxy.com
+            let mut candidates = Vec::with_capacity(BUILTIN_MIRRORS.len() + 1);
+            for &(name, prefix) in BUILTIN_MIRRORS.iter().take(2) {
+                candidates.push(DownloadCandidate {
+                    label: format!("镜像 {}", name),
+                    url: apply_mirror_prefix(prefix, download_url),
+                    use_system_proxy: false,
+                });
+            }
+            candidates.push(DownloadCandidate {
+                label: "GitHub 直连".to_string(),
+                url: download_url.to_string(),
+                use_system_proxy: true,
+            });
+            for &(name, prefix) in BUILTIN_MIRRORS.iter().skip(2) {
+                candidates.push(DownloadCandidate {
+                    label: format!("镜像 {}", name),
+                    url: apply_mirror_prefix(prefix, download_url),
+                    use_system_proxy: false,
+                });
+            }
+            candidates
+        }
+    }
+}
+
+pub fn is_valid_asset_prologue(bytes: &[u8], is_zip: bool) -> bool {
+    if is_zip {
+        bytes.len() >= 4 && &bytes[0..4] == b"PK\x03\x04"
+    } else {
+        bytes.len() >= 2 && &bytes[0..2] == b"MZ"
+    }
+}
+
+pub fn compute_window_speed_bps(oldest_bytes: u64, newest_bytes: u64, elapsed_ms: u64) -> u64 {
+    newest_bytes
+        .saturating_sub(oldest_bytes)
+        .saturating_mul(1000)
+        / elapsed_ms.max(1)
+}
 
 pub fn current_version() -> &'static str {
     option_env!("QUICKDESK_VERSION_OVERRIDE").unwrap_or(env!("CARGO_PKG_VERSION"))
@@ -125,26 +208,43 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
 mod win_impl {
     use super::*;
     use sha2::{Digest, Sha256};
+    use std::collections::{HashSet, VecDeque};
     use std::ffi::OsStr;
     use std::io::Write;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
     use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Networking::WinInet::{
         HttpQueryInfoW, InternetCloseHandle, InternetOpenUrlW, InternetOpenW, InternetReadFile,
         InternetSetOptionW, HTTP_QUERY_CONTENT_LENGTH, HTTP_QUERY_FLAG_NUMBER,
         HTTP_QUERY_FLAG_NUMBER64, HTTP_QUERY_STATUS_CODE, INTERNET_FLAG_RELOAD,
-        INTERNET_FLAG_SECURE, INTERNET_OPEN_TYPE_PRECONFIG, INTERNET_OPTION_CONNECT_TIMEOUT,
-        INTERNET_OPTION_RECEIVE_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT,
+        INTERNET_FLAG_SECURE, INTERNET_OPEN_TYPE_DIRECT, INTERNET_OPEN_TYPE_PRECONFIG,
+        INTERNET_OPTION_CONNECT_TIMEOUT, INTERNET_OPTION_RECEIVE_TIMEOUT,
+        INTERNET_OPTION_SEND_TIMEOUT,
     };
 
     const CREATE_NO_WINDOW: u32 = 0x08000000;
+    const RACE_WAVE_SIZE: usize = 5;
+    const RACE_PROLOGUE_BYTES: usize = 128 * 1024;
+    const RACE_TIMEOUT_SECS: u64 = 10;
+    const RACE_CONNECT_TIMEOUT_MS: u32 = 4000;
+    const RACE_RECEIVE_TIMEOUT_MS: u32 = 8000;
+    const MIN_ACCEPTABLE_SPEED_BPS: u64 = 150 * 1024;
+    const LOW_SPEED_GRACE_SECS: u64 = 4;
+    const LOW_SPEED_WINDOW_MS: u64 = 4000;
+    const LOW_SPEED_MIN_REMAINING_BYTES: u64 = 512 * 1024;
 
     fn to_wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
     }
 
     struct InternetHandle(*mut core::ffi::c_void);
+    // Each InternetHandle is exclusively owned by a single thread at a time and
+    // transferred cleanly via mpsc channel from the winning racer thread.
+    unsafe impl Send for InternetHandle {}
     impl Drop for InternetHandle {
         fn drop(&mut self) {
             if !self.0.is_null() {
@@ -169,16 +269,23 @@ mod win_impl {
     fn open_https_url(
         url: &str,
         extra_headers: Option<&str>,
+        use_system_proxy: bool,
+        connect_timeout_ms: u32,
         receive_timeout_ms: u32,
     ) -> Result<(InternetHandle, InternetHandle, u64)> {
         if !url.starts_with("https://") {
             bail!("仅支持 HTTPS 链接");
         }
         let ua = to_wide(&format!("QuickDesk/{}", current_version()));
+        let access_type = if use_system_proxy {
+            INTERNET_OPEN_TYPE_PRECONFIG
+        } else {
+            INTERNET_OPEN_TYPE_DIRECT
+        };
         let h_session = unsafe {
             InternetOpenW(
                 ua.as_ptr(),
-                INTERNET_OPEN_TYPE_PRECONFIG,
+                access_type,
                 null_mut(),
                 null_mut(),
                 0,
@@ -188,7 +295,7 @@ mod win_impl {
             bail!("初始化网络会话失败");
         }
         let session = InternetHandle(h_session);
-        set_timeout_option(session.0, INTERNET_OPTION_CONNECT_TIMEOUT, 6000);
+        set_timeout_option(session.0, INTERNET_OPTION_CONNECT_TIMEOUT, connect_timeout_ms);
         set_timeout_option(session.0, INTERNET_OPTION_SEND_TIMEOUT, 10000);
         set_timeout_option(session.0, INTERNET_OPTION_RECEIVE_TIMEOUT, receive_timeout_ms);
 
@@ -237,8 +344,8 @@ mod win_impl {
         Ok((session, req, total))
     }
 
-    fn http_get_text(url: &str, headers: Option<&str>) -> Result<String> {
-        let (_session, req, _) = open_https_url(url, headers, 12000)?;
+    fn http_get_text(url: &str, headers: Option<&str>, use_system_proxy: bool) -> Result<String> {
+        let (_session, req, _) = open_https_url(url, headers, use_system_proxy, 6000, 12000)?;
         let mut buf = Vec::with_capacity(16 * 1024);
         let mut chunk = [0u8; 16 * 1024];
         loop {
@@ -265,7 +372,7 @@ mod win_impl {
         String::from_utf8(buf).map_err(|e| anyhow!("响应编码无效: {}", e))
     }
 
-    fn parse_github_rest_api(body: &str) -> Result<UpdateInfo> {
+    pub(crate) fn parse_github_rest_api(body: &str) -> Result<UpdateInfo> {
         let json: serde_json::Value =
             serde_json::from_str(body).map_err(|e| anyhow!("解析更新信息失败: {}", e))?;
 
@@ -293,8 +400,27 @@ mod win_impl {
                 .find(|a| {
                     a["name"]
                         .as_str()
-                        .map(|n| n.eq_ignore_ascii_case("quickdesk.exe"))
+                        .map(|n| n.eq_ignore_ascii_case("quickdesk-windows-x64.zip"))
                         .unwrap_or(false)
+                })
+                .or_else(|| {
+                    arr.iter().find(|a| {
+                        a["name"]
+                            .as_str()
+                            .map(|n| {
+                                let lower = n.to_ascii_lowercase();
+                                lower.contains("quickdesk") && lower.ends_with(".zip")
+                            })
+                            .unwrap_or(false)
+                    })
+                })
+                .or_else(|| {
+                    arr.iter().find(|a| {
+                        a["name"]
+                            .as_str()
+                            .map(|n| n.eq_ignore_ascii_case("quickdesk.exe"))
+                            .unwrap_or(false)
+                    })
                 })
                 .or_else(|| {
                     arr.iter().find(|a| {
@@ -373,7 +499,7 @@ mod win_impl {
             RestApi,
             WebJson,
         }
-        let mut candidates: Vec<(String, String, SourceKind)> = Vec::new();
+        let mut candidates: Vec<(String, String, SourceKind, bool)> = Vec::new();
         let custom_trimmed = custom_mirror.trim();
 
         match mirror_mode {
@@ -382,11 +508,13 @@ mod win_impl {
                     "GitHub API".to_string(),
                     RELEASES_API_URL.to_string(),
                     SourceKind::RestApi,
+                    true,
                 ));
                 candidates.push((
                     "GitHub Releases".to_string(),
                     RELEASES_LATEST_URL.to_string(),
                     SourceKind::WebJson,
+                    true,
                 ));
             }
             "custom" if custom_trimmed.starts_with("https://") => {
@@ -394,11 +522,13 @@ mod win_impl {
                     "自定义镜像".to_string(),
                     apply_mirror_prefix(custom_trimmed, RELEASES_LATEST_URL),
                     SourceKind::WebJson,
+                    true,
                 ));
                 candidates.push((
                     "GitHub API".to_string(),
                     RELEASES_API_URL.to_string(),
                     SourceKind::RestApi,
+                    true,
                 ));
             }
             _ => {
@@ -406,26 +536,32 @@ mod win_impl {
                     "GitHub API".to_string(),
                     RELEASES_API_URL.to_string(),
                     SourceKind::RestApi,
+                    true,
                 ));
-                for (name, prefix) in BUILTIN_MIRRORS {
+                for &(name, prefix) in CHECK_LATEST_MIRRORS {
                     candidates.push((
                         format!("镜像 {}", name),
                         apply_mirror_prefix(prefix, RELEASES_LATEST_URL),
                         SourceKind::WebJson,
+                        false,
                     ));
                 }
             }
         }
 
         let mut last_err = anyhow!("无法获取更新信息");
-        for (label, url, kind) in candidates {
+        for (label, url, kind, use_system_proxy) in candidates {
             let res = match kind {
-                SourceKind::RestApi => {
-                    http_get_text(&url, Some("Accept: application/vnd.github+json\r\n"))
-                        .and_then(|b| parse_github_rest_api(&b))
+                SourceKind::RestApi => http_get_text(
+                    &url,
+                    Some("Accept: application/vnd.github+json\r\n"),
+                    use_system_proxy,
+                )
+                .and_then(|b| parse_github_rest_api(&b)),
+                SourceKind::WebJson => {
+                    http_get_text(&url, Some("Accept: application/json\r\n"), use_system_proxy)
+                        .and_then(|b| parse_github_web_latest(&b))
                 }
-                SourceKind::WebJson => http_get_text(&url, Some("Accept: application/json\r\n"))
-                    .and_then(|b| parse_github_web_latest(&b)),
             };
             match res {
                 Ok(info) => return Ok(info),
@@ -437,46 +573,316 @@ mod win_impl {
         Err(last_err)
     }
 
-    fn download_single_candidate(
-        url: &str,
-        label: &str,
+    struct RacedStream {
+        idx: usize,
+        label: String,
+        session: InternetHandle,
+        req: InternetHandle,
+        header_total: u64,
+        prologue: Vec<u8>,
+        prologue_elapsed_ms: u64,
+    }
+
+    fn open_and_read_prologue(
+        idx: usize,
+        cand: &DownloadCandidate,
         expected_size: u64,
-        expected_sha256: &str,
-        enforce_min_speed: bool,
-        new_path: &Path,
-        on_progress: &impl Fn(UpdateProgress),
-    ) -> Result<u64> {
-        use std::time::{Duration, Instant};
-
-        let _ = std::fs::remove_file(new_path);
-        on_progress(UpdateProgress {
-            downloaded: 0,
-            total: expected_size,
-            percent: 0,
-            speed_bps: 0,
-            stage: format!("正在通过 {} 连接...", label),
-        });
-
-        let (_session, req, header_total) = open_https_url(url, None, 30000)?;
-        let total = if header_total > 0 {
-            header_total
-        } else {
-            expected_size
-        };
-
-        let mut file = std::fs::File::create(new_path)?;
-        let mut hasher = Sha256::new();
-        let mut chunk = [0u8; 64 * 1024];
-        let mut downloaded: u64 = 0;
-        let mut last_pct: u8 = 255;
+        is_zip: bool,
+        race_won: Option<&AtomicBool>,
+    ) -> Result<RacedStream> {
         let start = Instant::now();
-        let mut last_emit = Instant::now();
+        let (session, req, header_total) = open_https_url(
+            &cand.url,
+            None,
+            cand.use_system_proxy,
+            RACE_CONNECT_TIMEOUT_MS,
+            RACE_RECEIVE_TIMEOUT_MS,
+        )?;
+        if expected_size > 0 && header_total > 0 && header_total != expected_size {
+            bail!(
+                "文件大小不匹配（期望 {} 字节，响应 {} 字节）",
+                expected_size,
+                header_total
+            );
+        }
 
-        loop {
+        let min_magic_len = if is_zip { 4 } else { 2 };
+        let mut prologue = Vec::with_capacity(RACE_PROLOGUE_BYTES);
+        let mut chunk = [0u8; 16 * 1024];
+        while prologue.len() < RACE_PROLOGUE_BYTES {
+            if let Some(won) = race_won {
+                if won.load(Ordering::Acquire) {
+                    bail!("竞速已结束");
+                }
+            }
+            let remaining = RACE_PROLOGUE_BYTES - prologue.len();
+            let to_read = remaining.min(chunk.len()) as u32;
             let mut read: u32 = 0;
             let ok = unsafe {
                 InternetReadFile(
                     req.0,
+                    chunk.as_mut_ptr() as *mut core::ffi::c_void,
+                    to_read,
+                    &mut read,
+                )
+            };
+            if ok == 0 {
+                bail!("读取探测数据失败");
+            }
+            if read == 0 {
+                break;
+            }
+            prologue.extend_from_slice(&chunk[..read as usize]);
+            if prologue.len() >= min_magic_len && !is_valid_asset_prologue(&prologue, is_zip) {
+                bail!(if is_zip {
+                    "非有效 ZIP 更新包文件头"
+                } else {
+                    "非有效 Windows 可执行文件头"
+                });
+            }
+        }
+        if !is_valid_asset_prologue(&prologue, is_zip) {
+            bail!("安装包头部数据不完整");
+        }
+
+        Ok(RacedStream {
+            idx,
+            label: cand.label.clone(),
+            session,
+            req,
+            header_total,
+            prologue,
+            prologue_elapsed_ms: start.elapsed().as_millis().max(1) as u64,
+        })
+    }
+
+    fn race_for_fastest_stream(
+        wave: &[(usize, DownloadCandidate)],
+        expected_size: u64,
+        is_zip: bool,
+    ) -> Result<RacedStream> {
+        if wave.is_empty() {
+            bail!("无可用下载通道");
+        }
+        if wave.len() == 1 {
+            let (idx, ref cand) = wave[0];
+            return open_and_read_prologue(idx, cand, expected_size, is_zip, None)
+                .map_err(|e| anyhow!("{} 失败: {}", cand.label, e));
+        }
+
+        let race_won = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel::<Result<RacedStream, (String, String)>>();
+
+        for (idx, cand) in wave.iter().cloned() {
+            let won = Arc::clone(&race_won);
+            let tx_c = tx.clone();
+            std::thread::spawn(move || {
+                if won.load(Ordering::Acquire) {
+                    return;
+                }
+                match open_and_read_prologue(idx, &cand, expected_size, is_zip, Some(&won)) {
+                    Ok(stream) => {
+                        if won
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                        {
+                            let _ = tx_c.send(Ok(stream));
+                        }
+                    }
+                    Err(e) => {
+                        if !won.load(Ordering::Acquire) {
+                            let _ = tx_c.send(Err((cand.label, e.to_string())));
+                        }
+                    }
+                }
+            });
+        }
+        drop(tx);
+
+        let deadline = Instant::now() + Duration::from_secs(RACE_TIMEOUT_SECS);
+        let mut errors = Vec::new();
+        while errors.len() < wave.len() {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            match rx.recv_timeout(deadline - now) {
+                Ok(Ok(stream)) => return Ok(stream),
+                Ok(Err((label, msg))) => errors.push(format!("{}: {}", label, msg)),
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        race_won.store(true, Ordering::SeqCst);
+        if errors.is_empty() {
+            bail!("所有候选通道连接超时");
+        }
+        bail!("候选通道均失败（{}）", errors.join("; "))
+    }
+
+    fn find_extracted_exe(dir: &Path, depth: u8) -> Option<PathBuf> {
+        let entries = std::fs::read_dir(dir).ok()?;
+        let mut fallback = None;
+        let mut subdirs = Vec::new();
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.eq_ignore_ascii_case("quickdesk.exe") {
+                        return Some(p);
+                    }
+                    if fallback.is_none() && name.to_ascii_lowercase().ends_with(".exe") {
+                        fallback = Some(p);
+                    }
+                }
+            } else if depth == 0 && p.is_dir() {
+                subdirs.push(p);
+            }
+        }
+        if fallback.is_some() {
+            return fallback;
+        }
+        if depth == 0 {
+            for sub in subdirs {
+                if let Some(found) = find_extracted_exe(&sub, 1) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn extract_exe_from_zip(zip_path: &Path, dest_exe_path: &Path) -> Result<()> {
+        let extract_dir = dest_exe_path.with_extension("extract_tmp");
+        let _ = std::fs::remove_dir_all(&extract_dir);
+        std::fs::create_dir_all(&extract_dir)?;
+
+        let run_extract = || -> Result<PathBuf> {
+            let tar_ok = std::process::Command::new("tar.exe")
+                .args([
+                    "-xf",
+                    &zip_path.to_string_lossy(),
+                    "-C",
+                    &extract_dir.to_string_lossy(),
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+
+            if tar_ok {
+                if let Some(found) = find_extracted_exe(&extract_dir, 0) {
+                    return Ok(found);
+                }
+            }
+
+            let zip_esc = zip_path.to_string_lossy().replace('\'', "''");
+            let dir_esc = extract_dir.to_string_lossy().replace('\'', "''");
+            let ps_cmd = format!(
+                "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                zip_esc, dir_esc
+            );
+            let ps_ok = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    &ps_cmd,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+
+            if ps_ok {
+                if let Some(found) = find_extracted_exe(&extract_dir, 0) {
+                    return Ok(found);
+                }
+            }
+
+            bail!("解压更新包失败或压缩包中未找到 quickdesk.exe")
+        };
+
+        let res = run_extract();
+        let copy_res = match res {
+            Ok(extracted_exe) => {
+                let _ = std::fs::remove_file(dest_exe_path);
+                if std::fs::rename(&extracted_exe, dest_exe_path).is_err() {
+                    std::fs::copy(&extracted_exe, dest_exe_path)?;
+                }
+                validate_pe_file(dest_exe_path)
+            }
+            Err(e) => Err(e),
+        };
+        let _ = std::fs::remove_dir_all(&extract_dir);
+        if copy_res.is_err() {
+            let _ = std::fs::remove_file(dest_exe_path);
+        }
+        copy_res
+    }
+
+    fn stream_from_raced(
+        raced: RacedStream,
+        expected_size: u64,
+        expected_sha256: &str,
+        is_zip: bool,
+        has_backup_candidates: bool,
+        download_path: &Path,
+        on_progress: &impl Fn(UpdateProgress),
+    ) -> Result<u64> {
+        let _ = std::fs::remove_file(download_path);
+        let stream_recv_timeout = if has_backup_candidates { 12000 } else { 25000 };
+        set_timeout_option(
+            raced.session.0,
+            INTERNET_OPTION_RECEIVE_TIMEOUT,
+            stream_recv_timeout,
+        );
+
+        let total = if raced.header_total > 0 {
+            raced.header_total
+        } else {
+            expected_size
+        };
+
+        let mut file = std::fs::File::create(download_path)?;
+        let mut hasher = Sha256::new();
+        file.write_all(&raced.prologue)?;
+        hasher.update(&raced.prologue);
+
+        let mut downloaded = raced.prologue.len() as u64;
+        let initial_speed = compute_window_speed_bps(0, downloaded, raced.prologue_elapsed_ms);
+        let mut smoothed_speed = initial_speed;
+
+        let start = Instant::now();
+        let mut speed_win_start = Instant::now();
+        let mut speed_win_bytes = downloaded;
+        let mut last_emit = Instant::now();
+        let mut last_pct = if total > 0 {
+            ((downloaded.saturating_mul(100)) / total).min(100) as u8
+        } else {
+            0
+        };
+
+        let mut samples: VecDeque<(Instant, u64)> = VecDeque::with_capacity(16);
+        samples.push_back((start, downloaded));
+
+        on_progress(UpdateProgress {
+            downloaded,
+            total,
+            percent: last_pct,
+            speed_bps: smoothed_speed,
+            stage: format!("正在通过 {} 下载...", raced.label),
+        });
+
+        let mut chunk = [0u8; 64 * 1024];
+        loop {
+            let mut read: u32 = 0;
+            let ok = unsafe {
+                InternetReadFile(
+                    raced.req.0,
                     chunk.as_mut_ptr() as *mut core::ffi::c_void,
                     chunk.len() as u32,
                     &mut read,
@@ -484,7 +890,7 @@ mod win_impl {
             };
             if ok == 0 {
                 drop(file);
-                let _ = std::fs::remove_file(new_path);
+                let _ = std::fs::remove_file(download_path);
                 bail!("下载中断");
             }
             if read == 0 {
@@ -495,15 +901,48 @@ mod win_impl {
             hasher.update(slice);
             downloaded += read as u64;
 
-            let elapsed = start.elapsed();
-            let speed_bps = (downloaded as f64 / elapsed.as_secs_f64().max(0.05)) as u64;
-            if enforce_min_speed
-                && elapsed >= Duration::from_secs(3)
-                && speed_bps < 120 * 1024
+            let now = Instant::now();
+            let win_elapsed = now.duration_since(speed_win_start);
+            if win_elapsed >= Duration::from_secs(1) {
+                let instant_speed = compute_window_speed_bps(
+                    speed_win_bytes,
+                    downloaded,
+                    win_elapsed.as_millis() as u64,
+                );
+                smoothed_speed = if smoothed_speed == 0 {
+                    instant_speed
+                } else {
+                    (smoothed_speed * 4 + instant_speed * 6) / 10
+                };
+                speed_win_start = now;
+                speed_win_bytes = downloaded;
+                samples.push_back((now, downloaded));
+                while samples.len() > 8 {
+                    samples.pop_front();
+                }
+            }
+
+            if has_backup_candidates && start.elapsed() >= Duration::from_secs(LOW_SPEED_GRACE_SECS)
             {
-                drop(file);
-                let _ = std::fs::remove_file(new_path);
-                bail!("当前线路速度过慢，切换备用线路");
+                if let Some(&(oldest_at, oldest_bytes)) = samples.front() {
+                    let window_ms = now.duration_since(oldest_at).as_millis() as u64;
+                    if window_ms >= LOW_SPEED_WINDOW_MS {
+                        let window_speed =
+                            compute_window_speed_bps(oldest_bytes, downloaded, window_ms);
+                        let remaining = if total > downloaded {
+                            total - downloaded
+                        } else {
+                            u64::MAX
+                        };
+                        if window_speed < MIN_ACCEPTABLE_SPEED_BPS
+                            && remaining > LOW_SPEED_MIN_REMAINING_BYTES
+                        {
+                            drop(file);
+                            let _ = std::fs::remove_file(download_path);
+                            bail!("当前通道速度过慢，切换备用高速通道");
+                        }
+                    }
+                }
             }
 
             let pct = if total > 0 {
@@ -511,32 +950,32 @@ mod win_impl {
             } else {
                 0
             };
-            if pct != last_pct || last_emit.elapsed() >= Duration::from_millis(300) {
+            if pct != last_pct || last_emit.elapsed() >= Duration::from_millis(250) {
                 last_pct = pct;
-                last_emit = Instant::now();
+                last_emit = now;
                 on_progress(UpdateProgress {
                     downloaded,
                     total,
                     percent: pct,
-                    speed_bps,
-                    stage: format!("正在通过 {} 下载...", label),
+                    speed_bps: smoothed_speed,
+                    stage: format!("正在通过 {} 下载...", raced.label),
                 });
             }
         }
         file.flush()?;
         drop(file);
 
-        let meta_len = std::fs::metadata(new_path)?.len();
-        if header_total > 0 && meta_len != header_total {
-            let _ = std::fs::remove_file(new_path);
+        let meta_len = std::fs::metadata(download_path)?.len();
+        if raced.header_total > 0 && meta_len != raced.header_total {
+            let _ = std::fs::remove_file(download_path);
             bail!(
                 "下载不完整（期望 {} 字节，实际 {} 字节）",
-                header_total,
+                raced.header_total,
                 meta_len
             );
         }
         if expected_size > 0 && meta_len != expected_size {
-            let _ = std::fs::remove_file(new_path);
+            let _ = std::fs::remove_file(download_path);
             bail!(
                 "文件大小与发布清单不一致（期望 {} 字节，实际 {} 字节）",
                 expected_size,
@@ -551,13 +990,15 @@ mod win_impl {
                 .map(|b| format!("{:02x}", b))
                 .collect();
             if actual_hex != expected_hex {
-                let _ = std::fs::remove_file(new_path);
+                let _ = std::fs::remove_file(download_path);
                 bail!("SHA-256 校验失败");
             }
         }
-        if let Err(e) = validate_pe_file(new_path) {
-            let _ = std::fs::remove_file(new_path);
-            return Err(e);
+        if !is_zip {
+            if let Err(e) = validate_pe_file(download_path) {
+                let _ = std::fs::remove_file(download_path);
+                return Err(e);
+            }
         }
         Ok(meta_len)
     }
@@ -575,50 +1016,95 @@ mod win_impl {
             .parent()
             .ok_or_else(|| anyhow!("无法定位程序目录"))?;
         let new_path = exe_dir.join("quickdesk.exe.new");
+        let is_zip = download_url.to_ascii_lowercase().ends_with(".zip");
+        let download_path = if is_zip {
+            exe_dir.join("quickdesk.update.zip")
+        } else {
+            new_path.clone()
+        };
 
-        let mut candidates: Vec<(String, String)> = Vec::new();
-        let custom_trimmed = custom_mirror.trim();
-        match mirror_mode {
-            "direct" => {
-                candidates.push(("GitHub 直连".to_string(), download_url.to_string()));
-            }
-            "custom" if custom_trimmed.starts_with("https://") => {
-                candidates.push((
-                    "自定义镜像".to_string(),
-                    apply_mirror_prefix(custom_trimmed, download_url),
-                ));
-                candidates.push(("GitHub 直连".to_string(), download_url.to_string()));
-            }
-            _ => {
-                candidates.push(("GitHub 直连".to_string(), download_url.to_string()));
-                for (name, prefix) in BUILTIN_MIRRORS {
-                    candidates.push((
-                        format!("镜像 {}", name),
-                        apply_mirror_prefix(prefix, download_url),
-                    ));
-                }
-            }
-        }
-
+        let all_candidates = build_download_candidates(download_url, mirror_mode, custom_mirror);
+        let mut failed: HashSet<usize> = HashSet::new();
         let mut downloaded_len = None;
         let mut last_err = anyhow!("下载更新包失败");
-        for (idx, (label, url)) in candidates.iter().enumerate() {
-            let enforce_min_speed = idx + 1 < candidates.len();
-            match download_single_candidate(
-                url,
-                label,
+        let mut wave_attempt = 0usize;
+
+        while failed.len() < all_candidates.len() {
+            let wave: Vec<(usize, DownloadCandidate)> = all_candidates
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| !failed.contains(idx))
+                .take(RACE_WAVE_SIZE)
+                .map(|(idx, c)| (idx, c.clone()))
+                .collect();
+            if wave.is_empty() {
+                break;
+            }
+
+            on_progress(UpdateProgress {
+                downloaded: 0,
+                total: expected_size,
+                percent: 0,
+                speed_bps: 0,
+                stage: if wave_attempt == 0 {
+                    "正在优选最快下载通道...".to_string()
+                } else {
+                    "正在切换备用高速通道...".to_string()
+                },
+            });
+
+            let raced = match race_for_fastest_stream(&wave, expected_size, is_zip) {
+                Ok(r) => r,
+                Err(e) => {
+                    for (idx, _) in &wave {
+                        failed.insert(*idx);
+                    }
+                    last_err = e;
+                    wave_attempt += 1;
+                    continue;
+                }
+            };
+
+            let raced_idx = raced.idx;
+            let raced_label = raced.label.clone();
+            let has_backup = all_candidates.len() > failed.len() + 1;
+            match stream_from_raced(
+                raced,
                 expected_size,
                 expected_sha256,
-                enforce_min_speed,
-                &new_path,
+                is_zip,
+                has_backup,
+                &download_path,
                 &on_progress,
             ) {
                 Ok(len) => {
+                    if is_zip {
+                        on_progress(UpdateProgress {
+                            downloaded: len,
+                            total: len,
+                            percent: 100,
+                            speed_bps: 0,
+                            stage: "正在解压更新包...".to_string(),
+                        });
+                        if let Err(e) = extract_exe_from_zip(&download_path, &new_path) {
+                            let _ = std::fs::remove_file(&download_path);
+                            let _ = std::fs::remove_file(&new_path);
+                            failed.insert(raced_idx);
+                            last_err = anyhow!("{} 解压失败: {}", raced_label, e);
+                            wave_attempt += 1;
+                            continue;
+                        }
+                        let _ = std::fs::remove_file(&download_path);
+                    }
                     downloaded_len = Some(len);
                     break;
                 }
                 Err(e) => {
-                    last_err = anyhow!("{} 失败: {}", label, e);
+                    let _ = std::fs::remove_file(&download_path);
+                    let _ = std::fs::remove_file(&new_path);
+                    failed.insert(raced_idx);
+                    last_err = anyhow!("{} 失败: {}", raced_label, e);
+                    wave_attempt += 1;
                 }
             }
         }
@@ -772,5 +1258,187 @@ mod tests {
 
         let truncated = &pe[..total_len - 1024];
         assert!(validate_pe_bytes(truncated).is_err());
+    }
+
+    #[test]
+    fn test_build_download_candidates_auto_direct_custom() {
+        let gh = "https://github.com/v3887023/quickdesk/releases/download/v0.2.4/quickdesk.exe";
+
+        let auto_list = build_download_candidates(gh, "auto", "");
+        assert_eq!(auto_list.len(), BUILTIN_MIRRORS.len() + 1);
+        assert_eq!(auto_list[0].label, "镜像 hk.gh-proxy.org");
+        assert!(!auto_list[0].use_system_proxy);
+        assert_eq!(auto_list[1].label, "镜像 gh-proxy.org");
+        assert!(!auto_list[1].use_system_proxy);
+        assert_eq!(auto_list[2].label, "GitHub 直连");
+        assert!(auto_list[2].use_system_proxy);
+        assert_eq!(auto_list[3].label, "镜像 cdn.gh-proxy.org");
+        assert!(!auto_list[3].use_system_proxy);
+        assert_eq!(auto_list[4].label, "镜像 hk.gh-proxy.com");
+        assert!(!auto_list[4].use_system_proxy);
+
+        let direct_list = build_download_candidates(gh, "direct", "");
+        assert_eq!(
+            direct_list,
+            vec![DownloadCandidate {
+                label: "GitHub 直连".to_string(),
+                url: gh.to_string(),
+                use_system_proxy: true,
+            }]
+        );
+
+        let custom_list = build_download_candidates(gh, "custom", "https://my.mirror.test");
+        assert_eq!(custom_list.len(), 2);
+        assert_eq!(
+            custom_list[0],
+            DownloadCandidate {
+                label: "自定义镜像".to_string(),
+                url: format!("https://my.mirror.test/{}", gh),
+                use_system_proxy: true,
+            }
+        );
+        assert_eq!(custom_list[1].label, "GitHub 直连");
+    }
+
+    #[test]
+    fn test_is_valid_exe_prologue() {
+        assert!(!is_valid_asset_prologue(&[], false));
+        assert!(!is_valid_asset_prologue(b"M", false));
+        assert!(!is_valid_asset_prologue(b"<!DOCTYPE html>", false));
+        assert!(is_valid_asset_prologue(b"MZ\x90\x00", false));
+
+        assert!(!is_valid_asset_prologue(b"PK\x03", true));
+        assert!(!is_valid_asset_prologue(b"MZ\x90\x00", true));
+        assert!(!is_valid_asset_prologue(b"<!DOCTYPE html>", true));
+        assert!(is_valid_asset_prologue(b"PK\x03\x04\x14\x00", true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_parse_github_rest_api_prefers_zip_and_falls_back_to_exe() {
+        let with_zip = r#"{
+            "tag_name": "v9.9.9",
+            "name": "QuickDesk v9.9.9",
+            "body": "notes",
+            "html_url": "https://github.com/v3887023/quickdesk/releases/tag/v9.9.9",
+            "assets": [
+                {"name": "quickdesk.exe", "size": 6000000, "digest": "sha256:aaaa", "browser_download_url": "https://github.com/v3887023/quickdesk/releases/download/v9.9.9/quickdesk.exe"},
+                {"name": "quickdesk-windows-x64.zip", "size": 2400000, "digest": "sha256:bbbb", "browser_download_url": "https://github.com/v3887023/quickdesk/releases/download/v9.9.9/quickdesk-windows-x64.zip"}
+            ]
+        }"#;
+        let info_zip = win_impl::parse_github_rest_api(with_zip).unwrap();
+        assert_eq!(info_zip.asset_name, "quickdesk-windows-x64.zip");
+        assert_eq!(info_zip.asset_size, 2400000);
+        assert_eq!(info_zip.asset_sha256, "bbbb");
+
+        let legacy_exe = r#"{
+            "tag_name": "v9.9.8",
+            "assets": [
+                {"name": "quickdesk.exe", "size": 6000000, "digest": "sha256:aaaa", "browser_download_url": "https://github.com/v3887023/quickdesk/releases/download/v9.9.8/quickdesk.exe"}
+            ]
+        }"#;
+        let info_exe = win_impl::parse_github_rest_api(legacy_exe).unwrap();
+        assert_eq!(info_exe.asset_name, "quickdesk.exe");
+        assert_eq!(info_exe.asset_size, 6000000);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_extract_exe_from_zip_round_trip() {
+        let total_len = 120 * 1024;
+        let mut pe = vec![0u8; total_len];
+        pe[0..2].copy_from_slice(b"MZ");
+        let e_lfanew = 0x80usize;
+        pe[0x3C..0x40].copy_from_slice(&(e_lfanew as u32).to_le_bytes());
+        pe[e_lfanew..e_lfanew + 4].copy_from_slice(b"PE\0\0");
+        pe[e_lfanew + 6..e_lfanew + 8].copy_from_slice(&1u16.to_le_bytes());
+        pe[e_lfanew + 20..e_lfanew + 22].copy_from_slice(&240u16.to_le_bytes());
+        let sec = e_lfanew + 24 + 240;
+        let raw_ptr = 0x400u32;
+        let raw_size = (total_len as u32) - raw_ptr;
+        pe[sec + 16..sec + 20].copy_from_slice(&raw_size.to_le_bytes());
+        pe[sec + 20..sec + 24].copy_from_slice(&raw_ptr.to_le_bytes());
+
+        // Minimal stored (method 0) ZIP archive containing quickdesk.exe
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in data {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+        let name = b"quickdesk.exe";
+        let crc = crc32(&pe);
+        let size = pe.len() as u32;
+        let mut zip = Vec::new();
+        // Local file header
+        zip.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        zip.extend_from_slice(&20u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&crc.to_le_bytes());
+        zip.extend_from_slice(&size.to_le_bytes());
+        zip.extend_from_slice(&size.to_le_bytes());
+        zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(name);
+        zip.extend_from_slice(&pe);
+
+        let cd_offset = zip.len() as u32;
+        // Central directory header
+        zip.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        zip.extend_from_slice(&20u16.to_le_bytes());
+        zip.extend_from_slice(&20u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&crc.to_le_bytes());
+        zip.extend_from_slice(&size.to_le_bytes());
+        zip.extend_from_slice(&size.to_le_bytes());
+        zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&0u32.to_le_bytes());
+        zip.extend_from_slice(&0u32.to_le_bytes());
+        zip.extend_from_slice(name);
+        let cd_size = (zip.len() as u32) - cd_offset;
+
+        // End of central directory
+        zip.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+        zip.extend_from_slice(&1u16.to_le_bytes());
+        zip.extend_from_slice(&1u16.to_le_bytes());
+        zip.extend_from_slice(&cd_size.to_le_bytes());
+        zip.extend_from_slice(&cd_offset.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes());
+
+        let tmp_dir = std::env::temp_dir().join(format!("qd_zip_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let zip_path = tmp_dir.join("test.zip");
+        let out_exe = tmp_dir.join("quickdesk.exe.new");
+        std::fs::write(&zip_path, &zip).unwrap();
+
+        win_impl::extract_exe_from_zip(&zip_path, &out_exe).unwrap();
+        let extracted = std::fs::read(&out_exe).unwrap();
+        assert_eq!(extracted, pe);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_compute_window_speed_bps() {
+        assert_eq!(compute_window_speed_bps(1024, 1024 + 500_000, 2000), 250_000);
+        assert_eq!(compute_window_speed_bps(500, 100, 1000), 0);
+        assert_eq!(compute_window_speed_bps(0, 1024, 0), 1_024_000);
     }
 }

@@ -1,40 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "QuickDesk",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "identifier": "com.quickdesk.app",
   "build": {
     "frontendDist": "ui/dist"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "QuickDesk",
-        "width": 980,
-        "height": 700,
-        "minWidth": 820,
-        "minHeight": 580,
-        "decorations": false,
-        "shadow": true,
-        "center": true,
-        "visible": false
-      },
-      {
-        "label": "tray-menu",
-        "title": "QuickDesk Tray",
-        "url": "index.html?view=tray",
-        "width": 288,
-        "height": 316,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "resizable": false,
-        "visible": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { AppWindow, Power, Radio, RefreshCw, Terminal } from "lucide-react";
-import { api, modeLabel } from "../api";
+import { AppWindow, Power, RefreshCw, Terminal } from "lucide-react";
+import { api, modeLabel, resolveEffectiveTheme } from "../api";
 import type { AppSnapshot, DeviceConfig } from "../types";
 
 function TrayOsIcon({ os }: { os: string }) {
@@ -21,14 +21,16 @@ function TrayOsIcon({ os }: { os: string }) {
 }
 
 export function TrayMenuView() {
-  const [snap, setSnap] = useState<AppSnapshot | null>(null);
+  const [snap, setSnap] = useState<AppSnapshot | null>(
+    () => (window as unknown as { __QUICKDESK_INIT__?: AppSnapshot }).__QUICKDESK_INIT__ ?? null
+  );
   const [spinOnce, setSpinOnce] = useState(false);
   const spinTimer = useRef<number | null>(null);
 
   const loadState = useCallback(() => {
     api.getState().then((s) => {
       setSnap(s);
-      document.documentElement.dataset.theme = s.config.theme === "dark" ? "dark" : "light";
+      document.documentElement.dataset.theme = resolveEffectiveTheme(s.config.theme);
     });
   }, []);
 
@@ -38,7 +40,7 @@ export function TrayMenuView() {
     let unlistenOpened: (() => void) | undefined;
     api.onStateChanged((s) => {
       setSnap(s);
-      document.documentElement.dataset.theme = s.config.theme === "dark" ? "dark" : "light";
+      document.documentElement.dataset.theme = resolveEffectiveTheme(s.config.theme);
     }).then((fn) => {
       unlistenState = fn;
     });
@@ -61,18 +63,18 @@ export function TrayMenuView() {
     };
   }, [loadState]);
 
-  const handleToggleHost = async () => {
-    if (!snap) return;
-    try {
-      if (snap.host_running) {
-        await api.stopHost();
-      } else {
-        await api.startHost();
-      }
-    } catch {
-      // handled via backend state/toast
+  useEffect(() => {
+    const mode = snap?.config.theme;
+    const apply = () => {
+      document.documentElement.dataset.theme = resolveEffectiveTheme(mode);
+    };
+    apply();
+    if (mode !== "dark" && mode !== "light" && window.matchMedia) {
+      const mql = window.matchMedia("(prefers-color-scheme: dark)");
+      mql.addEventListener("change", apply);
+      return () => mql.removeEventListener("change", apply);
     }
-  };
+  }, [snap?.config.theme]);
 
   const handleRefresh = async () => {
     if (spinTimer.current) window.clearTimeout(spinTimer.current);
@@ -113,38 +115,30 @@ export function TrayMenuView() {
   );
   const isControlled = controllerNames.length > 0;
 
+  const subText = isControlled
+    ? `正在被「${controllerNames.join("、")}」控制`
+    : hostOnline
+      ? "本机被控在线"
+      : hostRunning
+        ? "本机被控连接中"
+        : "本机被控未启";
+
   return (
     <div className="tray-shell">
       <div className="tray-card">
         <div className="tray-header">
-          <div className="tray-header-left">
-            <span
-              className={`tray-host-dot ${
-                isControlled ? "controlled" : hostOnline ? "online" : hostRunning ? "pending" : ""
-              }`}
-            />
-            <div className="tray-header-text">
-              <span className="tray-title">QuickDesk</span>
-              <span className="tray-sub">
-                {isControlled
-                  ? `正在被「${controllerNames.join("、")}」控制`
-                  : hostOnline
-                    ? "本机被控在线"
-                    : hostRunning
-                      ? "本机被控连接中"
-                      : "本机被控未启"}
-              </span>
-            </div>
+          <div className="tray-header-text">
+            <span className="tray-title">QuickDesk</span>
+            <span className="tray-sub-row" title={subText}>
+              <span
+                className={`tray-host-dot ${
+                  isControlled ? "controlled" : hostOnline ? "online" : hostRunning ? "pending" : ""
+                }`}
+              />
+              <span className="tray-sub">{subText}</span>
+            </span>
           </div>
           <div className="tray-header-actions">
-            <button
-              type="button"
-              className={`tray-icon-btn ${hostRunning ? "active" : ""}`}
-              title={hostRunning ? "停止本机被控" : "启动本机被控"}
-              onClick={handleToggleHost}
-            >
-              <Radio size={13} />
-            </button>
             <button
               type="button"
               className="tray-icon-btn"
@@ -170,12 +164,17 @@ export function TrayMenuView() {
               const isConnecting = snap?.conn_states[dev.id] === "connecting";
               const isOnline = Boolean(snap?.online[dev.peer_id]);
               const isBusy = isConn || isConnecting;
+              const isOffline = !isOnline && !isBusy;
               return (
                 <button
                   key={dev.id}
                   type="button"
-                  className={`tray-dev-row ${isBusy ? "connected" : ""} ${!isOnline && !isBusy ? "offline" : ""}`}
-                  onClick={() => handleDeviceClick(dev, isBusy)}
+                  disabled={isOffline}
+                  className={`tray-dev-row ${isBusy ? "connected" : ""} ${isOffline ? "offline" : ""}`}
+                  onClick={() => {
+                    if (isOffline) return;
+                    handleDeviceClick(dev, isBusy);
+                  }}
                 >
                   <span className="tray-dev-icon">
                     <TrayOsIcon os={dev.os} />

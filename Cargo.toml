@@ -1,12 +1,13 @@
 [package]
 name = "quickdesk"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 description = "Lightweight RustDesk-compatible TCP tunnel & remote desktop launcher"
 
 [profile.release]
-opt-level = "s"
-lto = true
+opt-level = "z"
+lto = "thin"
+panic = "abort"
 strip = true
 codegen-units = 1
 
@@ -14,8 +15,8 @@ codegen-units = 1
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tokio = { version = "1", features = ["full"] }
-tokio-util = { version = "0.7", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "process"] }
+tokio-util = { version = "0.7", features = ["codec"] }
 bytes = "1"
 futures-util = { version = "0.3", features = ["sink"] }
 anyhow = "1"
@@ -25,7 +26,7 @@ prost = "0.13"
 # Pure-Rust NaCl / Ed25519 / Blake2b / SHA-256 (zero C/vcpkg dependencies)
 crypto_box = "0.9"
 crypto_secretbox = "0.1"
-ed25519-dalek = "2"
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 blake2 = "0.10"
 sha2 = "0.10"
 rand = "0.8"
@@ -33,9 +34,8 @@ base64 = "0.22"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
 
-tauri = { version = "2", features = ["tray-icon", "custom-protocol"] }
+tauri = { version = "2", default-features = false, features = ["wry", "common-controls-v6", "dynamic-acl", "tray-icon", "custom-protocol"] }
 tauri-plugin-single-instance = "2"
 
 [target.'cfg(windows)'.dependencies]

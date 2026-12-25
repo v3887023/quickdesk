@@ -180,8 +180,6 @@ pub struct AppConfig {
     pub rdp_audio_mode: u8,
     #[serde(default = "default_true")]
     pub rdp_redirect_clipboard: bool,
-    #[serde(default)]
-    pub rdp_redirect_drives: bool,
     #[serde(default = "default_theme")]
     pub theme: String,
     #[serde(default)]
@@ -199,7 +197,7 @@ fn default_true() -> bool {
 }
 
 fn default_theme() -> String {
-    "light".to_string()
+    "system".to_string()
 }
 
 fn default_update_mirror_mode() -> String {
@@ -255,7 +253,6 @@ impl Default for AppConfig {
             hide_rdp_bar: false,
             rdp_audio_mode: 0,
             rdp_redirect_clipboard: true,
-            rdp_redirect_drives: false,
             theme: default_theme(),
             groups: Vec::new(),
             window_width: 0,
@@ -422,6 +419,92 @@ pub fn parse_rustdesk_config_str(encoded: &str) -> Result<ServerConfig> {
     })
 }
 
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_single && !in_double => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn unquote_toml_value(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
+        return s[1..s.len() - 1].to_string();
+    }
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        let inner = &s[1..s.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+    s.to_string()
+}
+
+/// Lightweight parser for simple `key = 'value'` / `key = "value"` entries in RustDesk TOML files.
+pub fn parse_simple_toml_string(
+    raw: &str,
+    section: Option<&str>,
+    target_key: &str,
+) -> Option<String> {
+    let mut current_section: Option<String> = None;
+    for line in raw.lines() {
+        let cleaned = strip_toml_comment(line).trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if cleaned.starts_with('[') && cleaned.ends_with(']') && !cleaned.starts_with("[[") {
+            let name = cleaned[1..cleaned.len() - 1].trim();
+            current_section = if name.is_empty() {
+                None
+            } else {
+                Some(name.to_string())
+            };
+            continue;
+        }
+        if current_section.as_deref() != section {
+            continue;
+        }
+        if let Some((k, v)) = cleaned.split_once('=') {
+            let key = k.trim().trim_matches(|c| c == '"' || c == '\'');
+            if key == target_key {
+                return Some(unquote_toml_value(v));
+            }
+        }
+    }
+    None
+}
+
 /// Read server config & local peer ID from %APPDATA%\RustDesk\config\RustDesk2.toml & RustDesk.toml.
 pub fn import_from_local_rustdesk() -> Result<(ServerConfig, Option<String>)> {
     let appdata = std::env::var("APPDATA").context("无法读取 APPDATA 环境变量")?;
@@ -432,17 +515,15 @@ pub fn import_from_local_rustdesk() -> Result<(ServerConfig, Option<String>)> {
     let mut srv = ServerConfig::default();
     if toml2_path.exists() {
         let raw = std::fs::read_to_string(&toml2_path)?;
-        let val: toml::Value = toml::from_str(&raw)?;
-        if let Some(opts) = val.get("options").and_then(|v| v.as_table()) {
-            if let Some(s) = opts.get("custom-rendezvous-server").and_then(|v| v.as_str()) {
-                srv.id_server = s.trim().to_string();
-            }
-            if let Some(s) = opts.get("relay-server").and_then(|v| v.as_str()) {
-                srv.relay_server = s.trim().to_string();
-            }
-            if let Some(s) = opts.get("key").and_then(|v| v.as_str()) {
-                srv.key = s.trim().to_string();
-            }
+        if let Some(s) = parse_simple_toml_string(&raw, Some("options"), "custom-rendezvous-server")
+        {
+            srv.id_server = s.trim().to_string();
+        }
+        if let Some(s) = parse_simple_toml_string(&raw, Some("options"), "relay-server") {
+            srv.relay_server = s.trim().to_string();
+        }
+        if let Some(s) = parse_simple_toml_string(&raw, Some("options"), "key") {
+            srv.key = s.trim().to_string();
         }
     }
 
@@ -456,11 +537,9 @@ pub fn import_from_local_rustdesk() -> Result<(ServerConfig, Option<String>)> {
     let mut local_id = None;
     if toml1_path.exists() {
         if let Ok(raw) = std::fs::read_to_string(&toml1_path) {
-            if let Ok(val) = toml::from_str::<toml::Value>(&raw) {
-                if let Some(id) = val.get("id").and_then(|v| v.as_str()) {
-                    if !id.trim().is_empty() {
-                        local_id = Some(id.trim().to_string());
-                    }
+            if let Some(id) = parse_simple_toml_string(&raw, None, "id") {
+                if !id.trim().is_empty() {
+                    local_id = Some(id.trim().to_string());
                 }
             }
         }
@@ -493,8 +572,40 @@ mod tests {
         let (id2, code2) = parse_pair_token("729481503 001234").unwrap();
         assert_eq!(id2, "729481503");
         assert_eq!(code2, "001234");
-
         assert!(parse_pair_token("bad-token").is_err());
+    }
+
+    #[test]
+    fn test_parse_simple_toml_string() {
+        let sample = r#"
+id = '123456789' # top-level peer id
+
+[options]
+custom-rendezvous-server = 'rd.example.com'
+relay-server = "relay.example.com" # inline comment
+key = "abc\"def\\ghi"
+"#;
+        assert_eq!(
+            parse_simple_toml_string(sample, None, "id").as_deref(),
+            Some("123456789")
+        );
+        assert_eq!(
+            parse_simple_toml_string(sample, Some("options"), "custom-rendezvous-server")
+                .as_deref(),
+            Some("rd.example.com")
+        );
+        assert_eq!(
+            parse_simple_toml_string(sample, Some("options"), "relay-server").as_deref(),
+            Some("relay.example.com")
+        );
+        assert_eq!(
+            parse_simple_toml_string(sample, Some("options"), "key").as_deref(),
+            Some("abc\"def\\ghi")
+        );
+        assert_eq!(
+            parse_simple_toml_string(sample, Some("options"), "id"),
+            None
+        );
     }
 
     #[test]
@@ -511,7 +622,7 @@ mod tests {
         assert!(cfg.minimize_to_tray);
         assert!(cfg.auto_refresh_online);
         assert!(!cfg.hide_rdp_bar);
-        assert_eq!(cfg.theme, "light");
+        assert_eq!(cfg.theme, "system");
         assert!(cfg.groups.is_empty());
         assert_eq!(cfg.devices.len(), 1);
         assert!(!cfg.devices[0].pinned);

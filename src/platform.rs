@@ -3,7 +3,6 @@ pub struct RdpClientOptions {
     pub hide_bar: bool,
     pub audio_mode: u8,
     pub redirect_clipboard: bool,
-    pub redirect_drives: bool,
 }
 
 pub fn patch_default_rdp_bytes(existing: Option<&[u8]>, opts: RdpClientOptions) -> Vec<u8> {
@@ -20,7 +19,7 @@ pub fn patch_default_rdp_bytes(existing: Option<&[u8]>, opts: RdpClientOptions) 
     };
 
     let audio_val = if opts.audio_mode <= 2 { opts.audio_mode } else { 0 };
-    let desired: [(&str, String); 4] = [
+    let desired: [(&str, String); 3] = [
         (
             "displayconnectionbar:i:",
             format!("displayconnectionbar:i:{}", if opts.hide_bar { 0 } else { 1 }),
@@ -30,13 +29,9 @@ pub fn patch_default_rdp_bytes(existing: Option<&[u8]>, opts: RdpClientOptions) 
             "redirectclipboard:i:",
             format!("redirectclipboard:i:{}", if opts.redirect_clipboard { 1 } else { 0 }),
         ),
-        (
-            "drivestoredirect:s:",
-            format!("drivestoredirect:s:{}", if opts.redirect_drives { "*" } else { "" }),
-        ),
     ];
 
-    let mut seen = [false; 4];
+    let mut seen = [false; 3];
     let mut lines: Vec<String> = text
         .lines()
         .map(|line| {
@@ -306,6 +301,57 @@ mod win_impl {
         PathBuf::from(r"C:\ProgramData\QuickDesk\rdp-disconnect-restore.ps1").exists()
             || task_file_exists("RestoreConsoleOnRdpDisconnect")
     }
+
+    fn read_hkcu_dword(subkey_str: &str, name_str: &str) -> Option<u32> {
+        let subkey = to_wide(subkey_str);
+        let val_name = to_wide(name_str);
+        unsafe {
+            let mut hkey: HKEY = null_mut();
+            let rc = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey);
+            if rc != 0 {
+                return None;
+            }
+            let mut val: u32 = 0;
+            let mut size: u32 = std::mem::size_of::<u32>() as u32;
+            let qrc = RegQueryValueExW(
+                hkey,
+                val_name.as_ptr(),
+                null_mut(),
+                null_mut(),
+                &mut val as *mut u32 as *mut u8,
+                &mut size,
+            );
+            let _ = RegCloseKey(hkey);
+            if qrc == 0 {
+                Some(val)
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn is_system_dark_mode() -> bool {
+        read_hkcu_dword(
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "AppsUseLightTheme",
+        ) == Some(0)
+    }
+
+    pub fn trim_process_working_set() {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn SetProcessWorkingSetSize(
+                hProcess: *mut core::ffi::c_void,
+                dwMinimumWorkingSetSize: usize,
+                dwMaximumWorkingSetSize: usize,
+            ) -> i32;
+        }
+        unsafe {
+            let proc_handle = GetCurrentProcess();
+            let _ = SetProcessWorkingSetSize(proc_handle, usize::MAX, usize::MAX);
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -343,6 +389,12 @@ mod win_impl {
     pub fn is_rdp_disconnect_guard_enabled() -> bool {
         false
     }
+
+    pub fn is_system_dark_mode() -> bool {
+        false
+    }
+
+    pub fn trim_process_working_set() {}
 }
 
 pub use win_impl::*;
@@ -368,14 +420,12 @@ mod tests {
                 hide_bar: false,
                 audio_mode: 0,
                 redirect_clipboard: true,
-                redirect_drives: false,
             },
         );
         let seed_str = decode_utf16le_bom(&seed);
         assert!(seed_str.contains("displayconnectionbar:i:1"));
         assert!(seed_str.contains("audiomode:i:0"));
         assert!(seed_str.contains("redirectclipboard:i:1"));
-        assert!(seed_str.contains("drivestoredirect:s:"));
 
         let updated = patch_default_rdp_bytes(
             Some(&seed),
@@ -383,7 +433,6 @@ mod tests {
                 hide_bar: true,
                 audio_mode: 2,
                 redirect_clipboard: false,
-                redirect_drives: true,
             },
         );
         let updated_str = decode_utf16le_bom(&updated);
@@ -391,6 +440,5 @@ mod tests {
         assert!(!updated_str.contains("displayconnectionbar:i:1"));
         assert!(updated_str.contains("audiomode:i:2"));
         assert!(updated_str.contains("redirectclipboard:i:0"));
-        assert!(updated_str.contains("drivestoredirect:s:*"));
     }
 }

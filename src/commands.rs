@@ -18,8 +18,8 @@ use crate::launcher::{
 };
 use crate::platform::{
     apply_mstsc_options, is_host_service_installed, is_rdp_60fps_enabled,
-    is_rdp_disconnect_guard_enabled, is_rdp_gpu_enabled, is_user_autostart_enabled,
-    set_user_autostart, RdpClientOptions,
+    is_rdp_disconnect_guard_enabled, is_rdp_gpu_enabled, is_system_dark_mode,
+    is_user_autostart_enabled, set_user_autostart, trim_process_working_set, RdpClientOptions,
 };
 use crate::protocol::host::{
     make_host_runtime_state, run_host_agent, HostCallbacks, HostRuntimeState, HostSessionInfo,
@@ -69,6 +69,15 @@ pub struct RefreshResult {
     pub rtt_ms: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SystemFlags {
+    pub autostart_enabled: bool,
+    pub host_service_installed: bool,
+    pub rdp_gpu_enabled: bool,
+    pub rdp_60fps_enabled: bool,
+    pub rdp_disconnect_guard_enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct ToastPayload {
     kind: String,
@@ -94,11 +103,15 @@ pub struct AppBackend {
     pub tunnels: TunnelMap,
     pub allow_exit: AtomicBool,
     pub resize_save_seq: AtomicU64,
+    pub tray_idle_seq: AtomicU64,
     pub pending_maximize: AtomicBool,
+    pub want_main_visible: AtomicBool,
     pub last_tray_blur: Mutex<Option<Instant>>,
+    pub last_online_refresh: Mutex<Option<Instant>>,
     pub latest_update: Mutex<Option<UpdateInfo>>,
     pub update_checking: AtomicBool,
     pub update_installing: AtomicBool,
+    pub sys_flags: Mutex<SystemFlags>,
 }
 
 impl AppBackend {
@@ -137,16 +150,32 @@ impl AppBackend {
             tunnels: Arc::new(Mutex::new(HashMap::new())),
             allow_exit: AtomicBool::new(false),
             resize_save_seq: AtomicU64::new(0),
+            tray_idle_seq: AtomicU64::new(0),
             pending_maximize: AtomicBool::new(false),
+            want_main_visible: AtomicBool::new(false),
             last_tray_blur: Mutex::new(None),
+            last_online_refresh: Mutex::new(None),
             latest_update: Mutex::new(None),
             update_checking: AtomicBool::new(false),
             update_installing: AtomicBool::new(false),
+            sys_flags: Mutex::new(SystemFlags::default()),
         }
+    }
+
+    pub fn refresh_system_flags(&self) {
+        let next = SystemFlags {
+            autostart_enabled: is_user_autostart_enabled(),
+            host_service_installed: is_host_service_installed(),
+            rdp_gpu_enabled: is_rdp_gpu_enabled(),
+            rdp_60fps_enabled: is_rdp_60fps_enabled(),
+            rdp_disconnect_guard_enabled: is_rdp_disconnect_guard_enabled(),
+        };
+        *self.sys_flags.lock().unwrap() = next;
     }
 
     pub fn snapshot(&self) -> AppSnapshot {
         let cfg = self.config.lock().unwrap().clone();
+        let flags = self.sys_flags.lock().unwrap().clone();
         let active_pair_code = self
             .host_runtime
             .lock()
@@ -172,11 +201,11 @@ impl AppBackend {
             host_logs: self.host_logs.lock().unwrap().clone(),
             active_host_sessions: self.active_host_sessions.lock().unwrap().clone(),
             active_pair_code,
-            autostart_enabled: is_user_autostart_enabled(),
-            host_service_installed: is_host_service_installed(),
-            rdp_gpu_enabled: is_rdp_gpu_enabled(),
-            rdp_60fps_enabled: is_rdp_60fps_enabled(),
-            rdp_disconnect_guard_enabled: is_rdp_disconnect_guard_enabled(),
+            autostart_enabled: flags.autostart_enabled,
+            host_service_installed: flags.host_service_installed,
+            rdp_gpu_enabled: flags.rdp_gpu_enabled,
+            rdp_60fps_enabled: flags.rdp_60fps_enabled,
+            rdp_disconnect_guard_enabled: flags.rdp_disconnect_guard_enabled,
             app_version: current_version().to_string(),
             latest_update: self.latest_update.lock().unwrap().clone(),
             update_checking: self.update_checking.load(Ordering::SeqCst),
@@ -211,11 +240,10 @@ pub fn emit_toast(app: &AppHandle, kind: &str, message: impl Into<String>) {
     );
 }
 
-pub fn rebuild_tray_menu(app: &AppHandle, backend: &AppBackend) {
+pub fn rebuild_tray_menu(app: &AppHandle, snap: &AppSnapshot) {
     let Some(tray) = app.tray_by_id("main-tray") else {
         return;
     };
-    let snap = backend.snapshot();
     let online_count = snap
         .config
         .devices
@@ -278,9 +306,33 @@ pub fn flush_main_window_geometry(app: &AppHandle, backend: &AppBackend) {
     }
 }
 
-pub fn show_main_window_impl(app: &AppHandle, backend: &AppBackend) {
-    if let Some(tray_win) = app.get_webview_window("tray-menu") {
-        let _ = tray_win.hide();
+pub fn resolve_effective_dark(theme: &str) -> bool {
+    match theme {
+        "dark" => true,
+        "light" => false,
+        _ => is_system_dark_mode(),
+    }
+}
+
+pub fn build_init_script(snap: &AppSnapshot) -> String {
+    let json = serde_json::to_string(snap)
+        .unwrap_or_else(|_| "null".to_string())
+        .replace("</", "<\\/")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    let theme = if resolve_effective_dark(&snap.config.theme) {
+        "dark"
+    } else {
+        "light"
+    };
+    format!(
+        "window.__QUICKDESK_INIT__ = {json};(function(){{var t='{theme}';if(document.documentElement)document.documentElement.setAttribute('data-theme',t);document.addEventListener('DOMContentLoaded',function(){{document.documentElement.setAttribute('data-theme',t);}},{{once:true}});}})();"
+    )
+}
+
+pub fn reveal_main_window_if_wanted(app: &AppHandle, backend: &AppBackend) {
+    if !backend.want_main_visible.swap(false, Ordering::SeqCst) {
+        return;
     }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -292,10 +344,157 @@ pub fn show_main_window_impl(app: &AppHandle, backend: &AppBackend) {
     }
 }
 
+pub fn ensure_main_window(
+    app: &AppHandle,
+    backend: &Arc<AppBackend>,
+    show_when_ready: bool,
+) -> Option<tauri::WebviewWindow> {
+    if let Some(w) = app.get_webview_window("main") {
+        return Some(w);
+    }
+    let (saved_w, saved_h, saved_max, theme) = {
+        let g = backend.config.lock().unwrap();
+        (
+            g.window_width,
+            g.window_height,
+            g.window_maximized,
+            g.theme.clone(),
+        )
+    };
+    let width = if (820..=3840).contains(&saved_w) {
+        saved_w as f64
+    } else {
+        980.0
+    };
+    let height = if (580..=2160).contains(&saved_h) {
+        saved_h as f64
+    } else {
+        700.0
+    };
+    if saved_max {
+        backend.pending_maximize.store(true, Ordering::SeqCst);
+    }
+    if show_when_ready {
+        backend.want_main_visible.store(true, Ordering::SeqCst);
+    }
+    let bg = if resolve_effective_dark(&theme) {
+        tauri::window::Color(23, 23, 23, 255)
+    } else {
+        tauri::window::Color(246, 247, 249, 255)
+    };
+    let snap = backend.snapshot();
+    let init_js = build_init_script(&snap);
+    let win = tauri::WebviewWindowBuilder::new(
+        app,
+        "main",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("QuickDesk")
+    .inner_size(width, height)
+    .min_inner_size(820.0, 580.0)
+    .decorations(false)
+    .shadow(true)
+    .center()
+    .visible(false)
+    .background_color(bg)
+    .initialization_script(&init_js)
+    .build()
+    .ok();
+
+    if show_when_ready && win.is_some() {
+        let app_c = app.clone();
+        let back_c = backend.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            reveal_main_window_if_wanted(&app_c, &back_c);
+        });
+    }
+    win
+}
+
+pub fn schedule_working_set_trim_if_tray_only(app: &AppHandle) {
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        if app_c.webview_windows().is_empty() {
+            trim_process_working_set();
+        }
+    });
+}
+
+pub fn schedule_tray_idle_cleanup(app: &AppHandle, backend: &Arc<AppBackend>) {
+    let seq = backend.tray_idle_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let app_c = app.clone();
+    let back_c = backend.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        if back_c.tray_idle_seq.load(Ordering::SeqCst) != seq {
+            return;
+        }
+        if let Some(w) = app_c.get_webview_window("tray-menu") {
+            if !w.is_visible().unwrap_or(false) {
+                let _ = w.destroy();
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                if app_c.webview_windows().is_empty() {
+                    trim_process_working_set();
+                }
+            }
+        }
+    });
+}
+
+pub fn trigger_silent_refresh_if_stale(
+    app: &AppHandle,
+    backend: &Arc<AppBackend>,
+    min_age: std::time::Duration,
+) {
+    if backend.refreshing_online.load(Ordering::SeqCst) {
+        return;
+    }
+    let stale = match *backend.last_online_refresh.lock().unwrap() {
+        Some(t) => t.elapsed() >= min_age,
+        None => true,
+    };
+    if !stale {
+        return;
+    }
+    let has_query_target = {
+        let g = backend.config.lock().unwrap();
+        !g.server.id_server.trim().is_empty() && !g.devices.is_empty()
+    };
+    if !has_query_target {
+        return;
+    }
+    let app_c = app.clone();
+    let back_c = backend.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = refresh_online_impl(&app_c, &back_c).await;
+    });
+}
+
+pub fn show_main_window_impl(app: &AppHandle, backend: &Arc<AppBackend>) {
+    if let Some(tray_win) = app.get_webview_window("tray-menu") {
+        let _ = tray_win.hide();
+        schedule_tray_idle_cleanup(app, backend);
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        backend.want_main_visible.store(false, Ordering::SeqCst);
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        if backend.pending_maximize.swap(false, Ordering::SeqCst) {
+            let _ = w.maximize();
+        }
+    } else {
+        let _ = ensure_main_window(app, backend, true);
+    }
+    trigger_silent_refresh_if_stale(app, backend, std::time::Duration::from_secs(5));
+}
+
 pub fn emit_state_and_tray(app: &AppHandle, backend: &AppBackend) {
     let snap = backend.snapshot();
     let _ = app.emit("state-changed", &snap);
-    rebuild_tray_menu(app, backend);
+    rebuild_tray_menu(app, &snap);
 }
 
 pub async fn refresh_online_impl(
@@ -326,6 +525,7 @@ pub async fn refresh_online_impl(
     let t0 = Instant::now();
     let res = query_online_states(&cfg.server, &cfg.my_id, &peer_ids).await;
     let rtt_ms = t0.elapsed().as_millis() as u64;
+    *backend.last_online_refresh.lock().unwrap() = Some(Instant::now());
     backend.refreshing_online.store(false, Ordering::SeqCst);
 
     match res {
@@ -873,6 +1073,7 @@ pub async fn install_host_autostart(
         .await
         .map_err(|e| format!("{}", e))?
         .map_err(|e| format!("{}", e))?;
+    backend.refresh_system_flags();
     emit_state_and_tray(&app, &backend);
     Ok(msg)
 }
@@ -887,6 +1088,7 @@ pub async fn set_rdp_gpu(
         .await
         .map_err(|e| format!("{}", e))?
         .map_err(|e| format!("{}", e))?;
+    backend.refresh_system_flags();
     emit_state_and_tray(&app, &backend);
     Ok(msg)
 }
@@ -901,6 +1103,7 @@ pub async fn set_rdp_disconnect_guard(
         .await
         .map_err(|e| format!("{}", e))?
         .map_err(|e| format!("{}", e))?;
+    backend.refresh_system_flags();
     emit_state_and_tray(&app, &backend);
     Ok(msg)
 }
@@ -915,6 +1118,7 @@ pub async fn set_rdp_60fps(
         .await
         .map_err(|e| format!("{}", e))?
         .map_err(|e| format!("{}", e))?;
+    backend.refresh_system_flags();
     emit_state_and_tray(&app, &backend);
     Ok(msg)
 }
@@ -971,13 +1175,13 @@ pub fn update_general_settings(
     hide_rdp_bar: bool,
     rdp_audio_mode: u8,
     rdp_redirect_clipboard: bool,
-    rdp_redirect_drives: bool,
     theme: String,
     autostart: bool,
 ) -> Result<(), String> {
-    let cur_auto = is_user_autostart_enabled();
+    let cur_auto = backend.sys_flags.lock().unwrap().autostart_enabled;
     if autostart != cur_auto {
         set_user_autostart(autostart).map_err(|e| format!("{}", e))?;
+        backend.refresh_system_flags();
     }
     let audio = if rdp_audio_mode <= 2 { rdp_audio_mode } else { 0 };
     {
@@ -988,19 +1192,25 @@ pub fn update_general_settings(
         g.hide_rdp_bar = hide_rdp_bar;
         g.rdp_audio_mode = audio;
         g.rdp_redirect_clipboard = rdp_redirect_clipboard;
-        g.rdp_redirect_drives = rdp_redirect_drives;
-        g.theme = if theme == "dark" {
-            "dark".to_string()
-        } else {
-            "light".to_string()
+        g.theme = match theme.trim() {
+            "dark" => "dark".to_string(),
+            "light" => "light".to_string(),
+            _ => "system".to_string(),
         };
         save_config(&g).map_err(|e| format!("{}", e))?;
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let bg = if resolve_effective_dark(&theme) {
+            tauri::window::Color(23, 23, 23, 255)
+        } else {
+            tauri::window::Color(246, 247, 249, 255)
+        };
+        let _ = w.set_background_color(Some(bg));
     }
     let _ = apply_mstsc_options(RdpClientOptions {
         hide_bar: hide_rdp_bar,
         audio_mode: audio,
         redirect_clipboard: rdp_redirect_clipboard,
-        redirect_drives: rdp_redirect_drives,
     });
     emit_state_and_tray(&app, &backend);
     Ok(())
@@ -1103,9 +1313,10 @@ pub fn show_main_window(app: AppHandle, backend: State<'_, Arc<AppBackend>>) {
 }
 
 #[tauri::command]
-pub fn hide_tray_menu(app: AppHandle) {
+pub fn hide_tray_menu(app: AppHandle, backend: State<'_, Arc<AppBackend>>) {
     if let Some(w) = app.get_webview_window("tray-menu") {
         let _ = w.hide();
+        schedule_tray_idle_cleanup(&app, &backend);
     }
 }
 
@@ -1272,6 +1483,11 @@ pub fn open_url(url: String) -> Result<(), String> {
             .map_err(|e| format!("打开链接失败: {}", e))?;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn main_window_ready(app: AppHandle, backend: State<'_, Arc<AppBackend>>) {
+    reveal_main_window_if_wanted(&app, &backend);
 }
 
 #[tauri::command]

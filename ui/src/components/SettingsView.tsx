@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUpCircle,
   Copy,
@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Info,
+  Monitor,
   Moon,
   RefreshCw,
   Server,
@@ -14,7 +15,7 @@ import {
   Sun,
   Wrench,
 } from "lucide-react";
-import { api } from "../api";
+import { api, formatReleaseNotes } from "../api";
 import type { AppSnapshot, UpdateProgress } from "../types";
 
 export type SettingsSection = "general" | "server" | "tools" | "about";
@@ -22,13 +23,17 @@ export type SettingsSection = "general" | "server" | "tools" | "about";
 interface SettingsViewProps {
   snap: AppSnapshot;
   section: SettingsSection;
+  scrollJumpSeq?: number;
   onChangeSection: (section: SettingsSection) => void;
   onToast: (kind: "info" | "success" | "warn" | "error", msg: string) => void;
 }
 
+const SECTION_ORDER: SettingsSection[] = ["general", "server", "tools", "about"];
+
 export function SettingsView({
   snap,
   section,
+  scrollJumpSeq = 0,
   onChangeSection,
   onToast,
 }: SettingsViewProps) {
@@ -42,6 +47,59 @@ export function SettingsView({
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [mirrorMode, setMirrorMode] = useState(snap.config.update_mirror_mode || "auto");
   const [mirrorUrl, setMirrorUrl] = useState(snap.config.update_mirror_url || "");
+  const layoutRef = useRef<HTMLDivElement | null>(null);
+  const sectionRefs = useRef<Record<SettingsSection, HTMLElement | null>>({
+    general: null,
+    server: null,
+    tools: null,
+    about: null,
+  });
+  const ignoreScrollUntilRef = useRef(0);
+
+  const scrollToSection = useCallback(
+    (target: SettingsSection) => {
+      ignoreScrollUntilRef.current = Date.now() + 550;
+      onChangeSection(target);
+      sectionRefs.current[target]?.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+    [onChangeSection]
+  );
+
+  useEffect(() => {
+    if (scrollJumpSeq > 0) {
+      const id = window.requestAnimationFrame(() => {
+        scrollToSection(section);
+      });
+      return () => window.cancelAnimationFrame(id);
+    }
+  }, [scrollJumpSeq]);
+
+  useEffect(() => {
+    const scrollEl = layoutRef.current?.closest(".page-scroll");
+    if (!scrollEl) return;
+
+    const onScroll = () => {
+      if (Date.now() < ignoreScrollUntilRef.current) return;
+      if (scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 16) {
+        if (section !== "about") onChangeSection("about");
+        return;
+      }
+      const threshold = scrollEl.getBoundingClientRect().top + 80;
+      let active: SettingsSection = "general";
+      for (const key of SECTION_ORDER) {
+        const el = sectionRefs.current[key];
+        if (el && el.getBoundingClientRect().top <= threshold) {
+          active = key;
+        }
+      }
+      if (active !== section) {
+        onChangeSection(active);
+      }
+    };
+
+    scrollEl.addEventListener("scroll", onScroll, { passive: true });
+    return () => scrollEl.removeEventListener("scroll", onScroll);
+  }, [section, onChangeSection]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -78,7 +136,6 @@ export function SettingsView({
     hideRdpBar?: boolean;
     rdpAudioMode?: number;
     rdpRedirectClipboard?: boolean;
-    rdpRedirectDrives?: boolean;
     theme?: string;
     autostart?: boolean;
   }) => {
@@ -90,7 +147,6 @@ export function SettingsView({
         hideRdpBar: patch.hideRdpBar ?? snap.config.hide_rdp_bar,
         rdpAudioMode: patch.rdpAudioMode ?? snap.config.rdp_audio_mode,
         rdpRedirectClipboard: patch.rdpRedirectClipboard ?? snap.config.rdp_redirect_clipboard,
-        rdpRedirectDrives: patch.rdpRedirectDrives ?? snap.config.rdp_redirect_drives,
         theme: patch.theme ?? snap.config.theme,
         autostart: patch.autostart ?? snap.autostart_enabled,
       });
@@ -109,13 +165,13 @@ export function SettingsView({
   };
 
   return (
-    <div className="settings-layout">
+    <div className="settings-layout" ref={layoutRef}>
       {/* Left Category Nav */}
       <nav className="settings-nav">
         <button
           type="button"
           className={`settings-nav-btn ${section === "general" ? "active" : ""}`}
-          onClick={() => onChangeSection("general")}
+          onClick={() => scrollToSection("general")}
         >
           <Sliders size={14} strokeWidth={1.8} />
           <span>常规</span>
@@ -123,7 +179,7 @@ export function SettingsView({
         <button
           type="button"
           className={`settings-nav-btn ${section === "server" ? "active" : ""}`}
-          onClick={() => onChangeSection("server")}
+          onClick={() => scrollToSection("server")}
         >
           <Server size={14} strokeWidth={1.8} />
           <span>中继服务器</span>
@@ -131,7 +187,7 @@ export function SettingsView({
         <button
           type="button"
           className={`settings-nav-btn ${section === "tools" ? "active" : ""}`}
-          onClick={() => onChangeSection("tools")}
+          onClick={() => scrollToSection("tools")}
         >
           <Wrench size={14} strokeWidth={1.8} />
           <span>实用工具</span>
@@ -139,16 +195,21 @@ export function SettingsView({
         <button
           type="button"
           className={`settings-nav-btn ${section === "about" ? "active" : ""}`}
-          onClick={() => onChangeSection("about")}
+          onClick={() => scrollToSection("about")}
         >
           <Info size={14} strokeWidth={1.8} />
           <span>关于</span>
         </button>
       </nav>
 
-      {/* Right Content Pane */}
-      <div>
-        {section === "general" && (
+      {/* Right Stacked Content Pane */}
+      <div className="settings-sections">
+        <section
+          className="settings-section"
+          ref={(el) => {
+            sectionRefs.current.general = el;
+          }}
+        >
           <div className="card">
             <div className="card-header">
               <div className="card-title-row">
@@ -157,7 +218,17 @@ export function SettingsView({
               </div>
               <div className="segmented">
                 <button
-                  className={`seg-btn ${snap.config.theme !== "dark" ? "active" : ""}`}
+                  className={`seg-btn ${
+                    snap.config.theme !== "light" && snap.config.theme !== "dark" ? "active" : ""
+                  }`}
+                  onClick={() => updateGeneral({ theme: "system" })}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <Monitor size={12} /> 跟随系统
+                  </span>
+                </button>
+                <button
+                  className={`seg-btn ${snap.config.theme === "light" ? "active" : ""}`}
                   onClick={() => updateGeneral({ theme: "light" })}
                 >
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
@@ -213,14 +284,6 @@ export function SettingsView({
                       rdpRedirectClipboard: !snap.config.rdp_redirect_clipboard,
                     }),
                 },
-                {
-                  label: "RDP 映射本机磁盘（便于传文件）",
-                  checked: snap.config.rdp_redirect_drives,
-                  onToggle: () =>
-                    updateGeneral({
-                      rdpRedirectDrives: !snap.config.rdp_redirect_drives,
-                    }),
-                },
               ].map((item) => (
                 <div
                   key={item.label}
@@ -270,9 +333,14 @@ export function SettingsView({
               </div>
             </div>
           </div>
-        )}
+        </section>
 
-        {section === "server" && (
+        <section
+          className="settings-section"
+          ref={(el) => {
+            sectionRefs.current.server = el;
+          }}
+        >
           <div className="card">
             <div className="card-header">
               <div className="card-title-row">
@@ -399,9 +467,14 @@ export function SettingsView({
               </div>
             </div>
           </div>
-        )}
+        </section>
 
-        {section === "tools" && (
+        <section
+          className="settings-section"
+          ref={(el) => {
+            sectionRefs.current.tools = el;
+          }}
+        >
           <div className="card">
             <div className="card-header">
               <div className="card-title-row">
@@ -427,9 +500,14 @@ export function SettingsView({
               </div>
             </div>
           </div>
-        )}
+        </section>
 
-        {section === "about" && (
+        <section
+          className="settings-section"
+          ref={(el) => {
+            sectionRefs.current.about = el;
+          }}
+        >
           <div className="card">
             <div className="card-header">
               <div className="card-title-row">
@@ -514,7 +592,7 @@ export function SettingsView({
                     className="input mono"
                     value={mirrorUrl}
                     onChange={(e) => setMirrorUrl(e.target.value)}
-                    placeholder="https://ghproxy.net/"
+                    placeholder="https://gh-proxy.org/"
                   />
                   <button
                     type="button"
@@ -560,7 +638,7 @@ export function SettingsView({
 
                   {snap.latest_update.release_notes && (
                     <div className="release-notes-box">
-                      {snap.latest_update.release_notes}
+                      {formatReleaseNotes(snap.latest_update.release_notes, "")}
                     </div>
                   )}
 
@@ -624,7 +702,7 @@ export function SettingsView({
               )}
             </div>
           </div>
-        )}
+        </section>
       </div>
     </div>
   );

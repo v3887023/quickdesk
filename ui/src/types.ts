@@ -59,8 +59,7 @@ export interface AppConfig {
   hide_rdp_bar: boolean;
   rdp_audio_mode: number;
   rdp_redirect_clipboard: boolean;
-  rdp_redirect_drives: boolean;
-  theme: "light" | "dark" | string;
+  theme: "system" | "light" | "dark" | string;
   groups: string[];
   window_width?: number;
   window_height?: number;

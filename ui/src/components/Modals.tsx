@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api } from "../api";
+import { api, formatReleaseNotes } from "../api";
 import type { DeviceConfig, UpdateInfo, UpdateProgress } from "../types";
 
 function parsePairTokenInput(raw: string): { id: string; code: string } | null {
@@ -915,7 +915,7 @@ export function UpdateModal({
           </div>
 
           <div className="release-notes-box">
-            {info.release_notes || `${info.release_name} 已发布。`}
+            {formatReleaseNotes(info.release_notes, `${info.release_name} 已发布。`)}
           </div>
 
           {installing && progress && (

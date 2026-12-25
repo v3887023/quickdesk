@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -48,6 +50,8 @@ jobs:
         run: cargo test --quiet
 
       - name: Build release binary
+        env:
+          CARGO_INCREMENTAL: 0
         run: cargo build --release
 
       - name: Publish or update GitHub Release
@@ -73,10 +77,24 @@ jobs:
           if (-not (Test-Path $exe)) {
             throw "Release binary not found at $exe"
           }
+          $zip = "target/release/quickdesk-windows-x64.zip"
+          Compress-Archive -Path $exe -DestinationPath $zip -CompressionLevel Optimal -Force
 
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $exe --clobber
+            gh release upload $tag $exe $zip --clobber
           } else {
-            gh release create $tag $exe --title "QuickDesk $tag" --generate-notes
+            $prevTag = git describe --tags --abbrev=0 "$tag^" 2>$null
+            if ($prevTag) {
+              $commits = git log "$prevTag..$tag" --pretty=format:"- %s" 2>$null
+              $notes = ($commits -join "`n") + "`n`nFull Changelog: https://github.com/${{ github.repository }}/compare/$prevTag...$tag"
+            } else {
+              $commits = git log -n 15 --pretty=format:"- %s" 2>$null
+              $notes = $commits -join "`n"
+            }
+            if ([string]::IsNullOrWhiteSpace($notes)) {
+              gh release create $tag $exe $zip --title "QuickDesk $tag" --generate-notes
+            } else {
+              gh release create $tag $exe $zip --title "QuickDesk $tag" --notes $notes
+            }
           }

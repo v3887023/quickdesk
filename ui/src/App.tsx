@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowUpCircle, Download, Minus, Monitor, Radio, Settings, Square, X } from "lucide-react";
-import { api } from "./api";
+import { api, formatReleaseNotes, resolveEffectiveTheme } from "./api";
 import { DevicesView } from "./components/DevicesView";
 import { HostView } from "./components/HostView";
 import {
@@ -14,9 +14,17 @@ import { SettingsView, type SettingsSection } from "./components/SettingsView";
 import type { AppSnapshot, DeviceConfig, NavTab, ToastMessage } from "./types";
 
 export function App() {
-  const [snap, setSnap] = useState<AppSnapshot | null>(null);
+  const [snap, setSnap] = useState<AppSnapshot | null>(
+    () => (window as unknown as { __QUICKDESK_INIT__?: AppSnapshot }).__QUICKDESK_INIT__ ?? null
+  );
   const [tab, setTab] = useState<NavTab>("devices");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [settingsJumpSeq, setSettingsJumpSeq] = useState(0);
+  const openSettingsSection = useCallback((sec: SettingsSection) => {
+    setSettingsSection(sec);
+    setSettingsJumpSeq((n) => n + 1);
+    setTab("settings");
+  }, []);
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [deviceModal, setDeviceModal] = useState<{ open: boolean; editing: DeviceConfig | null }>({
@@ -46,6 +54,9 @@ export function App() {
   );
 
   useEffect(() => {
+    const rafId = window.requestAnimationFrame(() => {
+      api.mainWindowReady().catch(() => {});
+    });
     api.getState().then(setSnap);
     let unState: (() => void) | undefined;
     let unToast: (() => void) | undefined;
@@ -62,8 +73,16 @@ export function App() {
   }, [pushToast]);
 
   useEffect(() => {
-    const theme = snap?.config.theme === "dark" ? "dark" : "light";
-    document.documentElement.setAttribute("data-theme", theme);
+    const mode = snap?.config.theme;
+    const apply = () => {
+      document.documentElement.setAttribute("data-theme", resolveEffectiveTheme(mode));
+    };
+    apply();
+    if (mode !== "dark" && mode !== "light" && window.matchMedia) {
+      const mql = window.matchMedia("(prefers-color-scheme: dark)");
+      mql.addEventListener("change", apply);
+      return () => mql.removeEventListener("change", apply);
+    }
   }, [snap?.config.theme]);
 
   useEffect(() => {
@@ -208,10 +227,7 @@ export function App() {
               onEditDevice={(dev) => setDeviceModal({ open: true, editing: dev })}
               onAskDelete={setDeleteTarget}
               onOpenManageGroups={() => setManageGroupsOpen(true)}
-              onOpenSettingsTab={() => {
-                setSettingsSection("server");
-                setTab("settings");
-              }}
+              onOpenSettingsTab={() => openSettingsSection("server")}
               onToast={pushToast}
             />
           )}
@@ -220,6 +236,7 @@ export function App() {
             <SettingsView
               snap={snap}
               section={settingsSection}
+              scrollJumpSeq={settingsJumpSeq}
               onChangeSection={setSettingsSection}
               onToast={pushToast}
             />
@@ -234,10 +251,7 @@ export function App() {
             type="button"
             className="statusbar-btn"
             title="前往服务器设置"
-            onClick={() => {
-              setSettingsSection("server");
-              setTab("settings");
-            }}
+            onClick={() => openSettingsSection("server")}
           >
             <span
               className="nav-live-dot"
@@ -336,7 +350,8 @@ export function App() {
       <div className="toast-stack">
         {snap.latest_update?.has_update &&
           dismissedUpdateVer !== snap.latest_update.latest_version &&
-          !updateModal.open && (
+          !updateModal.open &&
+          tab !== "settings" && (
             <div className="update-toast-card">
               <div className="update-toast-head">
                 <span className="update-toast-title">
@@ -360,8 +375,10 @@ export function App() {
                 </div>
               </div>
               <div className="update-toast-notes">
-                {snap.latest_update.release_notes ||
-                  `${snap.latest_update.release_name} 已发布。`}
+                {formatReleaseNotes(
+                  snap.latest_update.release_notes,
+                  `${snap.latest_update.release_name} 已发布。`
+                )}
               </div>
               <div className="update-toast-actions">
                 <button

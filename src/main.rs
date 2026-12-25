@@ -19,8 +19,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::commands::{
-    capture_main_window_geometry, check_update_impl, flush_main_window_geometry,
-    rebuild_tray_menu, refresh_online_impl, show_main_window_impl, start_host_impl, AppBackend,
+    build_init_script, capture_main_window_geometry, check_update_impl, emit_state_and_tray,
+    ensure_main_window, flush_main_window_geometry, rebuild_tray_menu, refresh_online_impl,
+    schedule_tray_idle_cleanup, schedule_working_set_trim_if_tray_only, show_main_window_impl,
+    start_host_impl, trigger_silent_refresh_if_stale, AppBackend,
 };
 use crate::config::{
     decode_key_32, default_host_id, get_computer_name, import_from_local_rustdesk, load_config,
@@ -374,14 +376,40 @@ fn run_pair_cli(token: &str) -> i32 {
 
 fn toggle_tray_menu(
     app: &tauri::AppHandle,
-    backend: &AppBackend,
+    backend: &Arc<AppBackend>,
     position: PhysicalPosition<f64>,
 ) {
-    let Some(tray_win) = app.get_webview_window("tray-menu") else {
-        return;
+    let tray_win = match app.get_webview_window("tray-menu") {
+        Some(w) => w,
+        None => {
+            let snap = backend.snapshot();
+            let init_js = build_init_script(&snap);
+            match tauri::WebviewWindowBuilder::new(
+                app,
+                "tray-menu",
+                tauri::WebviewUrl::App("index.html?view=tray".into()),
+            )
+            .title("QuickDesk Tray")
+            .inner_size(316.0, 316.0)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .visible(false)
+            .background_color(tauri::window::Color(0, 0, 0, 0))
+            .initialization_script(&init_js)
+            .build()
+            {
+                Ok(w) => w,
+                Err(_) => return,
+            }
+        }
     };
     if tray_win.is_visible().unwrap_or(false) {
         let _ = tray_win.hide();
+        schedule_tray_idle_cleanup(app, backend);
         return;
     }
     if let Some(last) = *backend.last_tray_blur.lock().unwrap() {
@@ -389,11 +417,16 @@ fn toggle_tray_menu(
             return;
         }
     }
+    backend.tray_idle_seq.fetch_add(1, Ordering::SeqCst);
 
     let dev_count = backend.config.lock().unwrap().devices.len();
-    let logical_w = 288.0f64;
-    let visible_rows = dev_count.clamp(1, 6);
-    let logical_h = ((48 + 30 + visible_rows * 44 + 82 + 16) as f64).clamp(208.0, 440.0);
+    let logical_w = 316.0f64;
+    let logical_h = if dev_count == 0 {
+        246.0
+    } else {
+        let visible_rows = dev_count.clamp(1, 6);
+        ((196 + visible_rows * 46) as f64).clamp(242.0, 472.0)
+    };
 
     let monitors = tray_win.available_monitors().unwrap_or_default();
     let target_mon = monitors
@@ -433,6 +466,7 @@ fn toggle_tray_menu(
     let _ = tray_win.show();
     let _ = tray_win.set_focus();
     let _ = app.emit("tray-opened", ());
+    trigger_silent_refresh_if_stale(app, backend, Duration::from_secs(5));
 }
 
 fn main() {
@@ -462,26 +496,6 @@ fn main() {
         }))
         .manage(backend.clone())
         .setup(move |app| {
-            let (saved_w, saved_h, saved_max) = {
-                let g = backend.config.lock().unwrap();
-                (g.window_width, g.window_height, g.window_maximized)
-            };
-            if let Some(w) = app.get_webview_window("main") {
-                if (820..=3840).contains(&saved_w) && (580..=2160).contains(&saved_h) {
-                    let _ = w.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-                        saved_w as f64,
-                        saved_h as f64,
-                    )));
-                    let _ = w.center();
-                }
-                if saved_max {
-                    backend.pending_maximize.store(true, Ordering::SeqCst);
-                }
-            }
-            if let Some(tray_win) = app.get_webview_window("tray-menu") {
-                let _ = tray_win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-            }
-
             let tray_img = tauri::image::Image::new_owned(icon::tray_icon_rgba_32(), 32, 32);
             let _tray = TrayIconBuilder::with_id("main-tray")
                 .icon(tray_img)
@@ -507,11 +521,24 @@ fn main() {
                 .build(app)?;
 
             let handle = app.handle().clone();
-            rebuild_tray_menu(&handle, &backend);
+            let init_snap = backend.snapshot();
+            rebuild_tray_menu(&handle, &init_snap);
 
             if auto_start_host {
                 let _ = start_host_impl(&handle, &backend);
             }
+
+            // Load Windows registry/Task Scheduler flags asynchronously off the UI critical path
+            let flag_app = handle.clone();
+            let flag_back = backend.clone();
+            tauri::async_runtime::spawn(async move {
+                let back_read = flag_back.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    back_read.refresh_system_flags();
+                })
+                .await;
+                emit_state_and_tray(&flag_app, &flag_back);
+            });
 
             // Background 30s online & RTT refresh loop
             let bg_app = handle.clone();
@@ -527,7 +554,11 @@ fn main() {
                         _ = bg_cancel.cancelled() => break,
                         _ = ticker.tick() => {
                             let enabled = bg_back.config.lock().unwrap().auto_refresh_online;
-                            if enabled {
+                            let any_visible = bg_app
+                                .webview_windows()
+                                .values()
+                                .any(|w| w.is_visible().unwrap_or(false));
+                            if enabled && any_visible {
                                 let _ = refresh_online_impl(&bg_app, &bg_back).await;
                             }
                         }
@@ -546,22 +577,25 @@ fn main() {
             }
 
             if !start_minimized {
-                show_main_window_impl(&handle, &backend);
+                let _ = ensure_main_window(&handle, &backend, true);
             }
             Ok(())
         })
         .on_window_event(|window, event| {
             let label = window.label();
             if label == "tray-menu" {
+                let app = window.app_handle().clone();
                 let back = window.state::<Arc<AppBackend>>();
                 match event {
                     WindowEvent::Focused(false) => {
                         *back.last_tray_blur.lock().unwrap() = Some(Instant::now());
                         let _ = window.hide();
+                        schedule_tray_idle_cleanup(&app, &back);
                     }
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         let _ = window.hide();
+                        schedule_tray_idle_cleanup(&app, &back);
                     }
                     _ => {}
                 }
@@ -571,6 +605,9 @@ fn main() {
                 let app = window.app_handle().clone();
                 let back = window.state::<Arc<AppBackend>>();
                 match event {
+                    WindowEvent::Focused(true) => {
+                        trigger_silent_refresh_if_stale(&app, &back, Duration::from_secs(5));
+                    }
                     WindowEvent::Resized(_) => {
                         if capture_main_window_geometry(&app, &back) {
                             let seq = back.resize_save_seq.fetch_add(1, Ordering::SeqCst) + 1;
@@ -588,11 +625,22 @@ fn main() {
                         flush_main_window_geometry(&app, &back);
                         let min_to_tray = back.config.lock().unwrap().minimize_to_tray;
                         if !back.allow_exit.load(Ordering::SeqCst) && min_to_tray {
-                            api.prevent_close();
-                            let _ = window.hide();
+                            if back.update_installing.load(Ordering::SeqCst) {
+                                api.prevent_close();
+                                let _ = window.hide();
+                            } else {
+                                if app.get_webview_window("tray-menu").is_some() {
+                                    schedule_tray_idle_cleanup(&app, &back);
+                                }
+                            }
                         } else {
+                            back.allow_exit.store(true, Ordering::SeqCst);
                             back.shutdown_all();
+                            app.exit(0);
                         }
+                    }
+                    WindowEvent::Destroyed => {
+                        schedule_working_set_trim_if_tray_only(&app);
                     }
                     _ => {}
                 }
@@ -630,8 +678,17 @@ fn main() {
             commands::install_update,
             commands::save_update_mirror,
             commands::open_url,
+            commands::main_window_ready,
             commands::quit_app,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running QuickDesk");
+        .build(tauri::generate_context!())
+        .expect("error while running QuickDesk")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                let back = app_handle.state::<Arc<AppBackend>>();
+                if !back.allow_exit.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

@@ -155,7 +155,6 @@ pub async fn launch_device(
             hide_bar: cfg.hide_rdp_bar,
             audio_mode: cfg.rdp_audio_mode,
             redirect_clipboard: cfg.rdp_redirect_clipboard,
-            redirect_drives: cfg.rdp_redirect_drives,
         });
         let mstsc_bin = if std::path::Path::new(r"C:\Windows\System32\mstsc.exe").exists() {
             r"C:\Windows\System32\mstsc.exe"

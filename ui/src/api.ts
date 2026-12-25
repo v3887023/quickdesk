@@ -56,7 +56,6 @@ export const api = {
     hideRdpBar: boolean;
     rdpAudioMode: number;
     rdpRedirectClipboard: boolean;
-    rdpRedirectDrives: boolean;
     theme: string;
     autostart: boolean;
   }) => invoke<void>("update_general_settings", params),
@@ -72,6 +71,7 @@ export const api = {
   saveUpdateMirror: (mode: string, customUrl: string) =>
     invoke<void>("save_update_mirror", { mode, customUrl }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  mainWindowReady: () => invoke<void>("main_window_ready"),
   quitApp: () => invoke<void>("quit_app"),
   onStateChanged: (cb: (snap: AppSnapshot) => void): Promise<UnlistenFn> =>
     listen<AppSnapshot>("state-changed", (e) => cb(e.payload)),
@@ -85,6 +85,20 @@ export const api = {
       (e) => cb(e.payload)
     ),
 };
+
+export function resolveEffectiveTheme(mode?: string): "dark" | "light" {
+  if (mode === "dark") return "dark";
+  if (mode === "light") return "light";
+  if (typeof window !== "undefined" && window.matchMedia) {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return "light";
+}
+
+export function formatReleaseNotes(raw: string, fallback: string): string {
+  const cleaned = raw.replace(/\*\*/g, "").trim();
+  return cleaned || fallback;
+}
 
 export function maskId(id: string): string {
   if (id.length <= 4) return id;
