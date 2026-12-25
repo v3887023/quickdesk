@@ -21,7 +21,7 @@ use crate::protocol::host::{
 };
 use crate::protocol::tunnel::{pair_with_host, query_online_states};
 use crate::updater::{
-    check_latest_release, download_and_prepare_update, UpdateInfo, CURRENT_VERSION,
+    check_latest_release, current_version, download_and_prepare_update, UpdateInfo,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,7 +160,7 @@ impl AppBackend {
             host_logs: self.host_logs.lock().unwrap().clone(),
             active_pair_code,
             autostart_enabled: is_user_autostart_enabled(),
-            app_version: CURRENT_VERSION.to_string(),
+            app_version: current_version().to_string(),
             latest_update: self.latest_update.lock().unwrap().clone(),
             update_checking: self.update_checking.load(Ordering::SeqCst),
         }
@@ -1032,7 +1032,11 @@ pub async fn check_update_impl(
     }
     emit_state_and_tray(app, backend);
 
-    let res = tokio::task::spawn_blocking(check_latest_release)
+    let (mirror_mode, custom_mirror) = {
+        let g = backend.config.lock().unwrap();
+        (g.update_mirror_mode.clone(), g.update_mirror_url.clone())
+    };
+    let res = tokio::task::spawn_blocking(move || check_latest_release(&mirror_mode, &custom_mirror))
         .await
         .map_err(|e| format!("检查更新任务异常: {}", e))
         .and_then(|r| r.map_err(|e| format!("{}", e)));
@@ -1100,13 +1104,23 @@ pub async fn install_update(
         return Err("正在下载更新中".to_string());
     }
 
+    let (mirror_mode, custom_mirror) = {
+        let g = backend.config.lock().unwrap();
+        (g.update_mirror_mode.clone(), g.update_mirror_url.clone())
+    };
     let app_p = app.clone();
     let dl_url = info.download_url.clone();
     let expected_size = info.asset_size;
     let res = tokio::task::spawn_blocking(move || {
-        download_and_prepare_update(&dl_url, expected_size, move |progress| {
-            let _ = app_p.emit("update-progress", &progress);
-        })
+        download_and_prepare_update(
+            &dl_url,
+            expected_size,
+            &mirror_mode,
+            &custom_mirror,
+            move |progress| {
+                let _ = app_p.emit("update-progress", &progress);
+            },
+        )
     })
     .await
     .map_err(|e| format!("更新任务异常: {}", e))
@@ -1126,6 +1140,35 @@ pub async fn install_update(
             Err(e)
         }
     }
+}
+
+#[tauri::command]
+pub fn save_update_mirror(
+    app: AppHandle,
+    backend: State<'_, Arc<AppBackend>>,
+    mode: String,
+    custom_url: String,
+) -> Result<(), String> {
+    let m = match mode.trim() {
+        "direct" => "direct".to_string(),
+        "custom" => "custom".to_string(),
+        _ => "auto".to_string(),
+    };
+    let trimmed_url = custom_url.trim().to_string();
+    if m == "custom" && !trimmed_url.starts_with("https://") {
+        return Err("自定义镜像地址必须以 https:// 开头".to_string());
+    }
+    if !trimmed_url.is_empty() && !trimmed_url.starts_with("https://") {
+        return Err("镜像地址必须以 https:// 开头".to_string());
+    }
+    {
+        let mut g = backend.config.lock().unwrap();
+        g.update_mirror_mode = m;
+        g.update_mirror_url = trimmed_url;
+        save_config(&g).map_err(|e| format!("{}", e))?;
+    }
+    emit_state_and_tray(&app, &backend);
+    Ok(())
 }
 
 #[tauri::command]

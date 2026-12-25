@@ -54,6 +54,8 @@ export interface AppConfig {
   minimize_to_tray: boolean;
   auto_refresh_online: boolean;
   auto_check_update: boolean;
+  update_mirror_mode: "auto" | "direct" | "custom" | string;
+  update_mirror_url: string;
   hide_rdp_bar: boolean;
   theme: "light" | "dark" | string;
   groups: string[];

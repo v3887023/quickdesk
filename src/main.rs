@@ -621,6 +621,7 @@ fn main() {
             commands::hide_tray_menu,
             commands::check_update,
             commands::install_update,
+            commands::save_update_mirror,
             commands::open_url,
             commands::quit_app,
         ])

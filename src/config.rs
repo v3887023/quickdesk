@@ -170,6 +170,10 @@ pub struct AppConfig {
     pub auto_refresh_online: bool,
     #[serde(default = "default_true")]
     pub auto_check_update: bool,
+    #[serde(default = "default_update_mirror_mode")]
+    pub update_mirror_mode: String,
+    #[serde(default)]
+    pub update_mirror_url: String,
     #[serde(default)]
     pub hide_rdp_bar: bool,
     #[serde(default = "default_theme")]
@@ -190,6 +194,10 @@ fn default_true() -> bool {
 
 fn default_theme() -> String {
     "light".to_string()
+}
+
+fn default_update_mirror_mode() -> String {
+    "auto".to_string()
 }
 
 pub fn unix_now_secs() -> u64 {
@@ -236,6 +244,8 @@ impl Default for AppConfig {
             minimize_to_tray: true,
             auto_refresh_online: true,
             auto_check_update: true,
+            update_mirror_mode: default_update_mirror_mode(),
+            update_mirror_url: String::new(),
             hide_rdp_bar: false,
             theme: default_theme(),
             groups: Vec::new(),

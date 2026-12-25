@@ -34,6 +34,8 @@ export function SettingsView({ snap, onToast }: SettingsViewProps) {
   const [rdPath, setRdPath] = useState(snap.config.rustdesk_exe_path);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const [mirrorMode, setMirrorMode] = useState(snap.config.update_mirror_mode || "auto");
+  const [mirrorUrl, setMirrorUrl] = useState(snap.config.update_mirror_url || "");
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -52,11 +54,15 @@ export function SettingsView({ snap, onToast }: SettingsViewProps) {
     setRelayServer(snap.config.server.relay_server);
     setSrvKey(snap.config.server.key);
     setRdPath(snap.config.rustdesk_exe_path);
+    setMirrorMode(snap.config.update_mirror_mode || "auto");
+    setMirrorUrl(snap.config.update_mirror_url || "");
   }, [
     snap.config.server.id_server,
     snap.config.server.relay_server,
     snap.config.server.key,
     snap.config.rustdesk_exe_path,
+    snap.config.update_mirror_mode,
+    snap.config.update_mirror_url,
   ]);
 
   const updateGeneral = async (patch: {
@@ -416,6 +422,66 @@ export function SettingsView({ snap, onToast }: SettingsViewProps) {
                   v3887023/quickdesk
                 </button>
               </div>
+
+              <div className="setting-row">
+                <span>更新下载通道</span>
+                <div className="segmented">
+                  {(
+                    [
+                      ["auto", "自动加速"],
+                      ["direct", "仅直连"],
+                      ["custom", "自定义"],
+                    ] as const
+                  ).map(([m, label]) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={`seg-btn ${mirrorMode === m ? "active" : ""}`}
+                      onClick={async () => {
+                        setMirrorMode(m);
+                        if (m !== "custom") {
+                          try {
+                            await api.saveUpdateMirror(m, mirrorUrl);
+                            onToast(
+                              "success",
+                              m === "auto" ? "已切换为自动国内加速" : "已切换为仅 GitHub 直连"
+                            );
+                          } catch (e) {
+                            onToast("error", String(e));
+                          }
+                        }
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {mirrorMode === "custom" && (
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <input
+                    className="input mono"
+                    value={mirrorUrl}
+                    onChange={(e) => setMirrorUrl(e.target.value)}
+                    placeholder="https://ghproxy.net/"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={async () => {
+                      try {
+                        await api.saveUpdateMirror("custom", mirrorUrl);
+                        onToast("success", "自定义加速镜像已保存");
+                      } catch (e) {
+                        onToast("error", String(e));
+                      }
+                    }}
+                  >
+                    保存
+                  </button>
+                </div>
+              )}
 
               {snap.latest_update?.has_update && (
                 <div

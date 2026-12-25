@@ -63,6 +63,8 @@ export const api = {
   hideTrayMenu: () => invoke<void>("hide_tray_menu"),
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
   installUpdate: () => invoke<void>("install_update"),
+  saveUpdateMirror: (mode: string, customUrl: string) =>
+    invoke<void>("save_update_mirror", { mode, customUrl }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   quitApp: () => invoke<void>("quit_app"),
   onStateChanged: (cb: (snap: AppSnapshot) => void): Promise<UnlistenFn> =>

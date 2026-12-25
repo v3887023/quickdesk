@@ -2,10 +2,34 @@ use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use std::path::PathBuf;
 
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES_API_URL: &str =
     "https://api.github.com/repos/v3887023/quickdesk/releases/latest";
+pub const RELEASES_LATEST_URL: &str =
+    "https://github.com/v3887023/quickdesk/releases/latest";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/v3887023/quickdesk/releases";
+
+pub const BUILTIN_MIRRORS: &[(&str, &str)] = &[
+    ("ghproxy.net", "https://ghproxy.net/"),
+    ("hk.gh-proxy.com", "https://hk.gh-proxy.com/"),
+    ("gh-proxy.com", "https://gh-proxy.com/"),
+];
+
+pub fn current_version() -> &'static str {
+    option_env!("QUICKDESK_VERSION_OVERRIDE").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+pub fn apply_mirror_prefix(prefix: &str, url: &str) -> String {
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() {
+        return url.to_string();
+    }
+    let normalized = if trimmed.ends_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("{}/", trimmed)
+    };
+    format!("{}{}", normalized, url)
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateInfo {
@@ -56,9 +80,10 @@ mod win_impl {
     use std::ptr::null_mut;
     use windows_sys::Win32::Networking::WinInet::{
         HttpQueryInfoW, InternetCloseHandle, InternetOpenUrlW, InternetOpenW, InternetReadFile,
-        HTTP_QUERY_CONTENT_LENGTH, HTTP_QUERY_FLAG_NUMBER, HTTP_QUERY_FLAG_NUMBER64,
-        HTTP_QUERY_STATUS_CODE, INTERNET_FLAG_RELOAD, INTERNET_FLAG_SECURE,
-        INTERNET_OPEN_TYPE_PRECONFIG,
+        InternetSetOptionW, HTTP_QUERY_CONTENT_LENGTH, HTTP_QUERY_FLAG_NUMBER,
+        HTTP_QUERY_FLAG_NUMBER64, HTTP_QUERY_STATUS_CODE, INTERNET_FLAG_RELOAD,
+        INTERNET_FLAG_SECURE, INTERNET_OPEN_TYPE_PRECONFIG, INTERNET_OPTION_CONNECT_TIMEOUT,
+        INTERNET_OPTION_RECEIVE_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT,
     };
 
     const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -78,11 +103,26 @@ mod win_impl {
         }
     }
 
-    fn open_https_url(url: &str, extra_headers: Option<&str>) -> Result<(InternetHandle, InternetHandle, u64)> {
+    fn set_timeout_option(handle: *mut core::ffi::c_void, option: u32, ms: u32) {
+        unsafe {
+            let _ = InternetSetOptionW(
+                handle,
+                option,
+                &ms as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    fn open_https_url(
+        url: &str,
+        extra_headers: Option<&str>,
+        receive_timeout_ms: u32,
+    ) -> Result<(InternetHandle, InternetHandle, u64)> {
         if !url.starts_with("https://") {
             bail!("仅支持 HTTPS 链接");
         }
-        let ua = to_wide(&format!("QuickDesk/{}", CURRENT_VERSION));
+        let ua = to_wide(&format!("QuickDesk/{}", current_version()));
         let h_session = unsafe {
             InternetOpenW(
                 ua.as_ptr(),
@@ -96,6 +136,9 @@ mod win_impl {
             bail!("初始化网络会话失败");
         }
         let session = InternetHandle(h_session);
+        set_timeout_option(session.0, INTERNET_OPTION_CONNECT_TIMEOUT, 6000);
+        set_timeout_option(session.0, INTERNET_OPTION_SEND_TIMEOUT, 10000);
+        set_timeout_option(session.0, INTERNET_OPTION_RECEIVE_TIMEOUT, receive_timeout_ms);
 
         let w_url = to_wide(url);
         let w_headers = extra_headers.map(to_wide);
@@ -104,9 +147,11 @@ mod win_impl {
             None => (std::ptr::null(), 0),
         };
         let flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE;
-        let h_req = unsafe { InternetOpenUrlW(session.0, w_url.as_ptr(), headers_ptr, headers_len, flags, 0) };
+        let h_req = unsafe {
+            InternetOpenUrlW(session.0, w_url.as_ptr(), headers_ptr, headers_len, flags, 0)
+        };
         if h_req.is_null() {
-            bail!("请求远程地址失败，请检查网络连接");
+            bail!("请求远程地址失败");
         }
         let req = InternetHandle(h_req);
 
@@ -122,7 +167,7 @@ mod win_impl {
             )
         };
         if ok_status == 0 || !(200..300).contains(&status_code) {
-            bail!("GitHub 返回 HTTP {}", status_code);
+            bail!("HTTP {}", status_code);
         }
 
         let mut content_len: u64 = 0;
@@ -141,7 +186,7 @@ mod win_impl {
     }
 
     fn http_get_text(url: &str, headers: Option<&str>) -> Result<String> {
-        let (_session, req, _) = open_https_url(url, headers)?;
+        let (_session, req, _) = open_https_url(url, headers, 12000)?;
         let mut buf = Vec::with_capacity(16 * 1024);
         let mut chunk = [0u8; 16 * 1024];
         loop {
@@ -168,18 +213,15 @@ mod win_impl {
         String::from_utf8(buf).map_err(|e| anyhow!("响应编码无效: {}", e))
     }
 
-    pub fn check_latest_release() -> Result<UpdateInfo> {
-        let body = http_get_text(
-            RELEASES_API_URL,
-            Some("Accept: application/vnd.github+json\r\n"),
-        )?;
+    fn parse_github_rest_api(body: &str) -> Result<UpdateInfo> {
         let json: serde_json::Value =
-            serde_json::from_str(&body).map_err(|e| anyhow!("解析更新信息失败: {}", e))?;
+            serde_json::from_str(body).map_err(|e| anyhow!("解析更新信息失败: {}", e))?;
 
         let tag_name = json["tag_name"].as_str().unwrap_or("").trim().to_string();
         if tag_name.is_empty() {
             bail!("未找到有效 Release 版本号");
         }
+        let cur = current_version();
         let latest_version = tag_name.trim_start_matches(['v', 'V']).to_string();
         let release_name = json["name"]
             .as_str()
@@ -222,9 +264,9 @@ mod win_impl {
         };
 
         Ok(UpdateInfo {
-            current_version: CURRENT_VERSION.to_string(),
+            current_version: cur.to_string(),
             latest_version: latest_version.clone(),
-            has_update: is_newer_version(&latest_version, CURRENT_VERSION),
+            has_update: is_newer_version(&latest_version, cur),
             release_name,
             release_notes,
             published_at,
@@ -235,29 +277,127 @@ mod win_impl {
         })
     }
 
-    pub fn download_and_prepare_update(
-        download_url: &str,
-        expected_size: u64,
-        on_progress: impl Fn(UpdateProgress),
-    ) -> Result<PathBuf> {
-        let current_exe = std::env::current_exe()?;
-        let exe_dir = current_exe
-            .parent()
-            .ok_or_else(|| anyhow!("无法定位程序目录"))?;
-        let new_path = exe_dir.join("quickdesk.exe.new");
-        let _ = std::fs::remove_file(&new_path);
+    fn parse_github_web_latest(body: &str) -> Result<UpdateInfo> {
+        let json: serde_json::Value =
+            serde_json::from_str(body).map_err(|e| anyhow!("解析镜像更新信息失败: {}", e))?;
+        let tag_name = json["tag_name"].as_str().unwrap_or("").trim().to_string();
+        if tag_name.is_empty() {
+            bail!("镜像响应中未找到 tag_name");
+        }
+        let cur = current_version();
+        let latest_version = tag_name.trim_start_matches(['v', 'V']).to_string();
+        let html_url = format!("{}/tag/{}", RELEASES_PAGE_URL, tag_name);
+        let download_url = format!(
+            "https://github.com/v3887023/quickdesk/releases/download/{}/quickdesk.exe",
+            tag_name
+        );
 
+        Ok(UpdateInfo {
+            current_version: cur.to_string(),
+            latest_version: latest_version.clone(),
+            has_update: is_newer_version(&latest_version, cur),
+            release_name: format!("QuickDesk {}", tag_name),
+            release_notes: String::new(),
+            published_at: String::new(),
+            html_url,
+            download_url,
+            asset_name: "quickdesk.exe".to_string(),
+            asset_size: 0,
+        })
+    }
+
+    pub fn check_latest_release(mirror_mode: &str, custom_mirror: &str) -> Result<UpdateInfo> {
+        enum SourceKind {
+            RestApi,
+            WebJson,
+        }
+        let mut candidates: Vec<(String, String, SourceKind)> = Vec::new();
+        let custom_trimmed = custom_mirror.trim();
+
+        match mirror_mode {
+            "direct" => {
+                candidates.push((
+                    "GitHub API".to_string(),
+                    RELEASES_API_URL.to_string(),
+                    SourceKind::RestApi,
+                ));
+                candidates.push((
+                    "GitHub Releases".to_string(),
+                    RELEASES_LATEST_URL.to_string(),
+                    SourceKind::WebJson,
+                ));
+            }
+            "custom" if custom_trimmed.starts_with("https://") => {
+                candidates.push((
+                    "自定义镜像".to_string(),
+                    apply_mirror_prefix(custom_trimmed, RELEASES_LATEST_URL),
+                    SourceKind::WebJson,
+                ));
+                candidates.push((
+                    "GitHub API".to_string(),
+                    RELEASES_API_URL.to_string(),
+                    SourceKind::RestApi,
+                ));
+            }
+            _ => {
+                candidates.push((
+                    "GitHub API".to_string(),
+                    RELEASES_API_URL.to_string(),
+                    SourceKind::RestApi,
+                ));
+                for (name, prefix) in BUILTIN_MIRRORS {
+                    candidates.push((
+                        format!("镜像 {}", name),
+                        apply_mirror_prefix(prefix, RELEASES_LATEST_URL),
+                        SourceKind::WebJson,
+                    ));
+                }
+            }
+        }
+
+        let mut last_err = anyhow!("无法获取更新信息");
+        for (label, url, kind) in candidates {
+            let res = match kind {
+                SourceKind::RestApi => {
+                    http_get_text(&url, Some("Accept: application/vnd.github+json\r\n"))
+                        .and_then(|b| parse_github_rest_api(&b))
+                }
+                SourceKind::WebJson => http_get_text(&url, Some("Accept: application/json\r\n"))
+                    .and_then(|b| parse_github_web_latest(&b)),
+            };
+            match res {
+                Ok(info) => return Ok(info),
+                Err(e) => {
+                    last_err = anyhow!("{} 失败: {}", label, e);
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    fn download_single_candidate(
+        url: &str,
+        label: &str,
+        expected_size: u64,
+        new_path: &std::path::Path,
+        on_progress: &impl Fn(UpdateProgress),
+    ) -> Result<u64> {
+        let _ = std::fs::remove_file(new_path);
         on_progress(UpdateProgress {
             downloaded: 0,
             total: expected_size,
             percent: 0,
-            stage: "正在连接下载服务器...".to_string(),
+            stage: format!("正在通过 {} 连接...", label),
         });
 
-        let (_session, req, header_total) = open_https_url(download_url, None)?;
-        let total = if header_total > 0 { header_total } else { expected_size };
+        let (_session, req, header_total) = open_https_url(url, None, 30000)?;
+        let total = if header_total > 0 {
+            header_total
+        } else {
+            expected_size
+        };
 
-        let mut file = std::fs::File::create(&new_path)?;
+        let mut file = std::fs::File::create(new_path)?;
         let mut chunk = [0u8; 64 * 1024];
         let mut downloaded: u64 = 0;
         let mut last_pct: u8 = 255;
@@ -273,8 +413,8 @@ mod win_impl {
                 )
             };
             if ok == 0 {
-                let _ = std::fs::remove_file(&new_path);
-                bail!("下载更新包中断");
+                let _ = std::fs::remove_file(new_path);
+                bail!("下载中断");
             }
             if read == 0 {
                 break;
@@ -293,28 +433,86 @@ mod win_impl {
                     downloaded,
                     total,
                     percent: pct,
-                    stage: "正在下载新版本...".to_string(),
+                    stage: format!("正在通过 {} 下载...", label),
                 });
             }
         }
         file.flush()?;
         drop(file);
 
-        let meta_len = std::fs::metadata(&new_path)?.len();
+        let meta_len = std::fs::metadata(new_path)?.len();
         if meta_len < 100 * 1024 {
-            let _ = std::fs::remove_file(&new_path);
-            bail!("下载的文件异常过小，已取消更新");
+            let _ = std::fs::remove_file(new_path);
+            bail!("文件异常过小");
         }
         let mut magic = [0u8; 2];
         {
             use std::io::Read;
-            let mut f = std::fs::File::open(&new_path)?;
+            let mut f = std::fs::File::open(new_path)?;
             f.read_exact(&mut magic)?;
         }
         if &magic != b"MZ" {
-            let _ = std::fs::remove_file(&new_path);
-            bail!("下载的文件不是有效的 Windows 可执行程序");
+            let _ = std::fs::remove_file(new_path);
+            bail!("非有效的 Windows 可执行文件");
         }
+        Ok(meta_len)
+    }
+
+    pub fn download_and_prepare_update(
+        download_url: &str,
+        expected_size: u64,
+        mirror_mode: &str,
+        custom_mirror: &str,
+        on_progress: impl Fn(UpdateProgress),
+    ) -> Result<PathBuf> {
+        let current_exe = std::env::current_exe()?;
+        let exe_dir = current_exe
+            .parent()
+            .ok_or_else(|| anyhow!("无法定位程序目录"))?;
+        let new_path = exe_dir.join("quickdesk.exe.new");
+
+        let mut candidates: Vec<(String, String)> = Vec::new();
+        let custom_trimmed = custom_mirror.trim();
+        match mirror_mode {
+            "direct" => {
+                candidates.push(("GitHub 直连".to_string(), download_url.to_string()));
+            }
+            "custom" if custom_trimmed.starts_with("https://") => {
+                candidates.push((
+                    "自定义镜像".to_string(),
+                    apply_mirror_prefix(custom_trimmed, download_url),
+                ));
+                candidates.push(("GitHub 直连".to_string(), download_url.to_string()));
+            }
+            _ => {
+                for (name, prefix) in BUILTIN_MIRRORS {
+                    candidates.push((
+                        format!("镜像 {}", name),
+                        apply_mirror_prefix(prefix, download_url),
+                    ));
+                }
+                candidates.push(("GitHub 直连".to_string(), download_url.to_string()));
+            }
+        }
+
+        let mut downloaded_len = None;
+        let mut last_err = anyhow!("下载更新包失败");
+        for (label, url) in &candidates {
+            match download_single_candidate(url, label, expected_size, &new_path, &on_progress) {
+                Ok(len) => {
+                    downloaded_len = Some(len);
+                    break;
+                }
+                Err(e) => {
+                    last_err = anyhow!("{} 失败: {}", label, e);
+                }
+            }
+        }
+
+        let meta_len = match downloaded_len {
+            Some(l) => l,
+            None => return Err(last_err),
+        };
 
         on_progress(UpdateProgress {
             downloaded: meta_len,
@@ -371,13 +569,15 @@ Remove-Item -LiteralPath '{self_esc}' -Force -ErrorAction SilentlyContinue
 mod win_impl {
     use super::*;
 
-    pub fn check_latest_release() -> Result<UpdateInfo> {
+    pub fn check_latest_release(_mirror_mode: &str, _custom_mirror: &str) -> Result<UpdateInfo> {
         bail!("当前平台暂不支持自动检查更新")
     }
 
     pub fn download_and_prepare_update(
         _download_url: &str,
         _expected_size: u64,
+        _mirror_mode: &str,
+        _custom_mirror: &str,
         _on_progress: impl Fn(UpdateProgress),
     ) -> Result<PathBuf> {
         bail!("当前平台暂不支持自动更新")
@@ -399,5 +599,21 @@ mod tests {
         assert!(!is_newer_version("0.1.9", "0.2.0"));
         assert!(!is_newer_version("0.2.0-beta.1", "0.2.0"));
         assert!(is_newer_version("v0.2.1-rc1", "0.2.0"));
+    }
+
+    #[test]
+    fn test_apply_mirror_prefix() {
+        assert_eq!(
+            apply_mirror_prefix("https://ghproxy.net", "https://github.com/a/b"),
+            "https://ghproxy.net/https://github.com/a/b"
+        );
+        assert_eq!(
+            apply_mirror_prefix("https://ghproxy.net/", "https://github.com/a/b"),
+            "https://ghproxy.net/https://github.com/a/b"
+        );
+        assert_eq!(
+            apply_mirror_prefix("  ", "https://github.com/a/b"),
+            "https://github.com/a/b"
+        );
     }
 }
