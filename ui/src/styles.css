@@ -1502,6 +1502,7 @@ body,
 /* Custom Frameless Tray Popup Menu */
 html.tray-mode,
 body.tray-mode,
+html.tray-mode #root,
 body.tray-mode #root {
   background: transparent !important;
   overflow: hidden;
@@ -1511,7 +1512,7 @@ body.tray-mode #root {
 .tray-shell {
   width: 100vw;
   height: 100vh;
-  padding: 0;
+  padding: 8px;
   display: flex;
   flex-direction: column;
 }
@@ -1523,15 +1524,15 @@ body.tray-mode #root {
   flex-direction: column;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  box-shadow: none;
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
   overflow: hidden;
 }
 
 [data-theme="dark"] .tray-card {
   background: #232428;
-  border-color: rgba(255, 255, 255, 0.11);
-  box-shadow: none;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
 }
 
 .tray-header {

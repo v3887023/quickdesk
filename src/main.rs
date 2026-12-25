@@ -389,9 +389,9 @@ fn toggle_tray_menu(
     }
 
     let dev_count = backend.config.lock().unwrap().devices.len();
-    let logical_w = 272.0f64;
+    let logical_w = 288.0f64;
     let visible_rows = dev_count.clamp(1, 6);
-    let logical_h = ((48 + 30 + visible_rows * 44 + 82) as f64).clamp(192.0, 424.0);
+    let logical_h = ((48 + 30 + visible_rows * 44 + 82 + 16) as f64).clamp(208.0, 440.0);
 
     let monitors = tray_win.available_monitors().unwrap_or_default();
     let target_mon = monitors
@@ -477,10 +477,7 @@ fn main() {
                 }
             }
             if let Some(tray_win) = app.get_webview_window("tray-menu") {
-                #[cfg(windows)]
-                if let Ok(hwnd) = tray_win.hwnd() {
-                    crate::platform::apply_rounded_corners(hwnd.0 as *mut core::ffi::c_void);
-                }
+                let _ = tray_win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
             }
 
             let tray_img = tauri::image::Image::new_owned(icon::tray_icon_rgba_32(), 32, 32);
