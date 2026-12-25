@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -837,15 +837,18 @@ function formatBytesMb(bytes: number): string {
 
 export function UpdateModal({
   info,
+  autoStart = false,
   onClose,
   onToast,
 }: {
   info: UpdateInfo;
+  autoStart?: boolean;
   onClose: () => void;
   onToast: (kind: "info" | "success" | "warn" | "error", msg: string) => void;
 }) {
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
+  const autoStartedRef = useRef(false);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -868,6 +871,13 @@ export function UpdateModal({
       onToast("error", String(e));
     }
   };
+
+  useEffect(() => {
+    if (autoStart && info.download_url && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      void handleInstall();
+    }
+  }, [autoStart, info.download_url]);
 
   return (
     <div className="modal-backdrop" onClick={() => !installing && onClose()}>

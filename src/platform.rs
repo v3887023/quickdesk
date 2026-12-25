@@ -53,6 +53,9 @@ mod win_impl {
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::ptr::null_mut;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_WINDOW_CORNER_PREFERENCE,
+    };
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     };
@@ -222,6 +225,18 @@ mod win_impl {
             result
         }
     }
+
+    pub fn apply_rounded_corners(hwnd: *mut core::ffi::c_void) {
+        let pref = DWMWCP_ROUND;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd as _,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &pref as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -243,6 +258,8 @@ mod win_impl {
     pub fn read_clipboard_text() -> Result<String> {
         Ok(String::new())
     }
+
+    pub fn apply_rounded_corners(_hwnd: *mut core::ffi::c_void) {}
 }
 
 pub use win_impl::*;

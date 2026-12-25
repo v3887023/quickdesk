@@ -389,9 +389,9 @@ fn toggle_tray_menu(
     }
 
     let dev_count = backend.config.lock().unwrap().devices.len();
-    let logical_w = 296.0f64;
+    let logical_w = 272.0f64;
     let visible_rows = dev_count.clamp(1, 6);
-    let logical_h = ((48 + 30 + visible_rows * 44 + 82 + 20) as f64).clamp(210.0, 444.0);
+    let logical_h = ((48 + 30 + visible_rows * 44 + 82) as f64).clamp(192.0, 424.0);
 
     let monitors = tray_win.available_monitors().unwrap_or_default();
     let target_mon = monitors
@@ -474,6 +474,12 @@ fn main() {
                 }
                 if saved_max {
                     backend.pending_maximize.store(true, Ordering::SeqCst);
+                }
+            }
+            if let Some(tray_win) = app.get_webview_window("tray-menu") {
+                #[cfg(windows)]
+                if let Ok(hwnd) = tray_win.hwnd() {
+                    crate::platform::apply_rounded_corners(hwnd.0 as *mut core::ffi::c_void);
                 }
             }
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ArrowUpCircle, Minus, Monitor, Radio, Settings, Square, X } from "lucide-react";
+import { ArrowUpCircle, Download, Minus, Monitor, Radio, Settings, Square, X } from "lucide-react";
 import { api } from "./api";
 import { DevicesView } from "./components/DevicesView";
 import { HostView } from "./components/HostView";
@@ -24,7 +24,11 @@ export function App() {
   });
   const [deleteTarget, setDeleteTarget] = useState<DeviceConfig | null>(null);
   const [manageGroupsOpen, setManageGroupsOpen] = useState(false);
-  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateModal, setUpdateModal] = useState<{ open: boolean; autoStart: boolean }>({
+    open: false,
+    autoStart: false,
+  });
+  const [dismissedUpdateVer, setDismissedUpdateVer] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastSeq = useRef(0);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -244,7 +248,7 @@ export function App() {
               <button
                 type="button"
                 className="update-pill"
-                onClick={() => setUpdateModalOpen(true)}
+                onClick={() => setUpdateModal({ open: true, autoStart: false })}
               >
                 <ArrowUpCircle size={12} />
                 <span>新版本 v{snap.latest_update.latest_version}</span>
@@ -287,15 +291,77 @@ export function App() {
           onToast={pushToast}
         />
       )}
-      {updateModalOpen && snap.latest_update && (
+      {updateModal.open && snap.latest_update && (
         <UpdateModal
           info={snap.latest_update}
-          onClose={() => setUpdateModalOpen(false)}
+          autoStart={updateModal.autoStart}
+          onClose={() => setUpdateModal({ open: false, autoStart: false })}
           onToast={pushToast}
         />
       )}
 
       <div className="toast-stack">
+        {snap.latest_update?.has_update &&
+          dismissedUpdateVer !== snap.latest_update.latest_version &&
+          !updateModal.open && (
+            <div className="update-toast-card">
+              <div className="update-toast-head">
+                <span className="update-toast-title">
+                  <ArrowUpCircle size={15} style={{ color: "#22c55e", flexShrink: 0 }} />
+                  <span>发现新版本 v{snap.latest_update.latest_version}</span>
+                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  {snap.latest_update.asset_size > 0 && (
+                    <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      {(snap.latest_update.asset_size / (1024 * 1024)).toFixed(1)} MB
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-mini-btn"
+                    title="暂不提示"
+                    onClick={() => setDismissedUpdateVer(snap.latest_update!.latest_version)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+              <div className="update-toast-notes">
+                {snap.latest_update.release_notes ||
+                  `${snap.latest_update.release_name} 已发布。`}
+              </div>
+              <div className="update-toast-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setUpdateModal({ open: true, autoStart: false })}
+                >
+                  详情
+                </button>
+                {snap.latest_update.download_url ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => {
+                      setDismissedUpdateVer(snap.latest_update!.latest_version);
+                      setUpdateModal({ open: true, autoStart: true });
+                    }}
+                  >
+                    <Download size={12} />
+                    立即更新
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => api.openUrl(snap.latest_update!.html_url)}
+                  >
+                    前往下载
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         {toasts.map((t) => {
           const dotColor =
             t.kind === "success"

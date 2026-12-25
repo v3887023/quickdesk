@@ -1046,13 +1046,7 @@ pub async fn check_update_impl(
         Ok(info) => {
             *backend.latest_update.lock().unwrap() = Some(info.clone());
             emit_state_and_tray(app, backend);
-            if info.has_update {
-                emit_toast(
-                    app,
-                    "info",
-                    format!("发现新版本 v{}，可在底部状态栏或设置中更新", info.latest_version),
-                );
-            } else if !silent {
+            if !info.has_update && !silent {
                 emit_toast(
                     app,
                     "success",
