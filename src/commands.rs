@@ -1105,10 +1105,12 @@ pub async fn install_update(
     let app_p = app.clone();
     let dl_url = info.download_url.clone();
     let expected_size = info.asset_size;
+    let expected_sha256 = info.asset_sha256.clone();
     let res = tokio::task::spawn_blocking(move || {
         download_and_prepare_update(
             &dl_url,
             expected_size,
+            &expected_sha256,
             &mirror_mode,
             &custom_mirror,
             move |progress| {

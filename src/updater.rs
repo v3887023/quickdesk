@@ -1,6 +1,6 @@
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const RELEASES_API_URL: &str =
     "https://api.github.com/repos/v3887023/quickdesk/releases/latest";
@@ -31,6 +31,55 @@ pub fn apply_mirror_prefix(prefix: &str, url: &str) -> String {
     format!("{}{}", normalized, url)
 }
 
+pub fn validate_pe_bytes(data: &[u8]) -> Result<()> {
+    if data.len() < 100 * 1024 {
+        bail!("安装包文件异常过小");
+    }
+    if &data[0..2] != b"MZ" {
+        bail!("非有效的 Windows 可执行文件");
+    }
+    let e_lfanew = u32::from_le_bytes([data[0x3C], data[0x3D], data[0x3E], data[0x3F]]) as usize;
+    if e_lfanew.saturating_add(24) > data.len() || &data[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
+        bail!("PE 文件头损坏");
+    }
+    let num_sections = u16::from_le_bytes([data[e_lfanew + 6], data[e_lfanew + 7]]) as usize;
+    let opt_hdr_size = u16::from_le_bytes([data[e_lfanew + 20], data[e_lfanew + 21]]) as usize;
+    if num_sections == 0 {
+        bail!("PE 节表为空");
+    }
+    let sec_table_start = e_lfanew + 24 + opt_hdr_size;
+    let sec_table_end = sec_table_start.saturating_add(num_sections.saturating_mul(40));
+    if sec_table_end > data.len() {
+        bail!("PE 节表不完整");
+    }
+    let mut max_raw_end: u64 = 0;
+    for i in 0..num_sections {
+        let off = sec_table_start + i * 40;
+        let raw_size =
+            u32::from_le_bytes([data[off + 16], data[off + 17], data[off + 18], data[off + 19]])
+                as u64;
+        let raw_ptr =
+            u32::from_le_bytes([data[off + 20], data[off + 21], data[off + 22], data[off + 23]])
+                as u64;
+        if raw_size > 0 && raw_ptr > 0 {
+            max_raw_end = max_raw_end.max(raw_ptr.saturating_add(raw_size));
+        }
+    }
+    if (data.len() as u64) < max_raw_end {
+        bail!(
+            "安装包文件被截断（期望至少 {} 字节，实际 {} 字节）",
+            max_raw_end,
+            data.len()
+        );
+    }
+    Ok(())
+}
+
+pub fn validate_pe_file(path: &Path) -> Result<()> {
+    let data = std::fs::read(path)?;
+    validate_pe_bytes(&data)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateInfo {
     pub current_version: String,
@@ -43,6 +92,7 @@ pub struct UpdateInfo {
     pub download_url: String,
     pub asset_name: String,
     pub asset_size: u64,
+    pub asset_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +124,7 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
 #[cfg(windows)]
 mod win_impl {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::ffi::OsStr;
     use std::io::Write;
     use std::os::windows::ffi::OsStrExt;
@@ -255,13 +306,21 @@ mod win_impl {
                 })
         });
 
-        let (download_url, asset_name, asset_size) = match picked {
-            Some(a) => (
-                a["browser_download_url"].as_str().unwrap_or("").to_string(),
-                a["name"].as_str().unwrap_or("").to_string(),
-                a["size"].as_u64().unwrap_or(0),
-            ),
-            None => (String::new(), String::new(), 0),
+        let (download_url, asset_name, asset_size, asset_sha256) = match picked {
+            Some(a) => {
+                let raw_digest = a["digest"].as_str().unwrap_or("").trim();
+                let sha = raw_digest
+                    .strip_prefix("sha256:")
+                    .unwrap_or(raw_digest)
+                    .to_ascii_lowercase();
+                (
+                    a["browser_download_url"].as_str().unwrap_or("").to_string(),
+                    a["name"].as_str().unwrap_or("").to_string(),
+                    a["size"].as_u64().unwrap_or(0),
+                    sha,
+                )
+            }
+            None => (String::new(), String::new(), 0, String::new()),
         };
 
         Ok(UpdateInfo {
@@ -275,6 +334,7 @@ mod win_impl {
             download_url,
             asset_name,
             asset_size,
+            asset_sha256,
         })
     }
 
@@ -304,6 +364,7 @@ mod win_impl {
             download_url,
             asset_name: "quickdesk.exe".to_string(),
             asset_size: 0,
+            asset_sha256: String::new(),
         })
     }
 
@@ -380,8 +441,9 @@ mod win_impl {
         url: &str,
         label: &str,
         expected_size: u64,
+        expected_sha256: &str,
         enforce_min_speed: bool,
-        new_path: &std::path::Path,
+        new_path: &Path,
         on_progress: &impl Fn(UpdateProgress),
     ) -> Result<u64> {
         use std::time::{Duration, Instant};
@@ -403,6 +465,7 @@ mod win_impl {
         };
 
         let mut file = std::fs::File::create(new_path)?;
+        let mut hasher = Sha256::new();
         let mut chunk = [0u8; 64 * 1024];
         let mut downloaded: u64 = 0;
         let mut last_pct: u8 = 255;
@@ -420,13 +483,16 @@ mod win_impl {
                 )
             };
             if ok == 0 {
+                drop(file);
                 let _ = std::fs::remove_file(new_path);
                 bail!("下载中断");
             }
             if read == 0 {
                 break;
             }
-            file.write_all(&chunk[..read as usize])?;
+            let slice = &chunk[..read as usize];
+            file.write_all(slice)?;
+            hasher.update(slice);
             downloaded += read as u64;
 
             let elapsed = start.elapsed();
@@ -461,19 +527,37 @@ mod win_impl {
         drop(file);
 
         let meta_len = std::fs::metadata(new_path)?.len();
-        if meta_len < 100 * 1024 {
+        if header_total > 0 && meta_len != header_total {
             let _ = std::fs::remove_file(new_path);
-            bail!("文件异常过小");
+            bail!(
+                "下载不完整（期望 {} 字节，实际 {} 字节）",
+                header_total,
+                meta_len
+            );
         }
-        let mut magic = [0u8; 2];
-        {
-            use std::io::Read;
-            let mut f = std::fs::File::open(new_path)?;
-            f.read_exact(&mut magic)?;
-        }
-        if &magic != b"MZ" {
+        if expected_size > 0 && meta_len != expected_size {
             let _ = std::fs::remove_file(new_path);
-            bail!("非有效的 Windows 可执行文件");
+            bail!(
+                "文件大小与发布清单不一致（期望 {} 字节，实际 {} 字节）",
+                expected_size,
+                meta_len
+            );
+        }
+        let expected_hex = expected_sha256.trim().to_ascii_lowercase();
+        if !expected_hex.is_empty() {
+            let actual_hex: String = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{:02x}", b))
+                .collect();
+            if actual_hex != expected_hex {
+                let _ = std::fs::remove_file(new_path);
+                bail!("SHA-256 校验失败");
+            }
+        }
+        if let Err(e) = validate_pe_file(new_path) {
+            let _ = std::fs::remove_file(new_path);
+            return Err(e);
         }
         Ok(meta_len)
     }
@@ -481,6 +565,7 @@ mod win_impl {
     pub fn download_and_prepare_update(
         download_url: &str,
         expected_size: u64,
+        expected_sha256: &str,
         mirror_mode: &str,
         custom_mirror: &str,
         on_progress: impl Fn(UpdateProgress),
@@ -523,6 +608,7 @@ mod win_impl {
                 url,
                 label,
                 expected_size,
+                expected_sha256,
                 enforce_min_speed,
                 &new_path,
                 &on_progress,
@@ -547,13 +633,15 @@ mod win_impl {
             total: meta_len,
             percent: 100,
             speed_bps: 0,
-            stage: "正在准备替换并重启...".to_string(),
+            stage: "校验通过，正在准备替换并重启...".to_string(),
         });
 
         let pid = std::process::id();
         let script_path = std::env::temp_dir().join("quickdesk_apply_update.ps1");
+        let bak_path = exe_dir.join("quickdesk.exe.bak");
         let new_esc = new_path.to_string_lossy().replace('\'', "''");
         let cur_esc = current_exe.to_string_lossy().replace('\'', "''");
+        let bak_esc = bak_path.to_string_lossy().replace('\'', "''");
         let self_esc = script_path.to_string_lossy().replace('\'', "''");
 
         let script = format!(
@@ -561,16 +649,29 @@ mod win_impl {
 $ErrorActionPreference = 'SilentlyContinue'
 Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
+if (Test-Path -LiteralPath '{cur_esc}') {{
+    Copy-Item -LiteralPath '{cur_esc}' -Destination '{bak_esc}' -Force -ErrorAction SilentlyContinue
+}}
+$moved = $false
 for ($i = 0; $i -lt 15; $i++) {{
     try {{
         Move-Item -LiteralPath '{new_esc}' -Destination '{cur_esc}' -Force -ErrorAction Stop
+        $moved = $true
         break
     }} catch {{
         Start-Sleep -Milliseconds 300
     }}
 }}
-if (Test-Path -LiteralPath '{cur_esc}') {{
-    Start-Process -FilePath '{cur_esc}'
+if ($moved -and (Test-Path -LiteralPath '{cur_esc}')) {{
+    try {{
+        Start-Process -FilePath '{cur_esc}' -ErrorAction Stop
+        Remove-Item -LiteralPath '{bak_esc}' -Force -ErrorAction SilentlyContinue
+    }} catch {{
+        if (Test-Path -LiteralPath '{bak_esc}') {{
+            Move-Item -LiteralPath '{bak_esc}' -Destination '{cur_esc}' -Force -ErrorAction SilentlyContinue
+            Start-Process -FilePath '{cur_esc}' -ErrorAction SilentlyContinue
+        }}
+    }}
 }}
 Remove-Item -LiteralPath '{self_esc}' -Force -ErrorAction SilentlyContinue
 "#
@@ -605,6 +706,7 @@ mod win_impl {
     pub fn download_and_prepare_update(
         _download_url: &str,
         _expected_size: u64,
+        _expected_sha256: &str,
         _mirror_mode: &str,
         _custom_mirror: &str,
         _on_progress: impl Fn(UpdateProgress),
@@ -644,5 +746,31 @@ mod tests {
             apply_mirror_prefix("  ", "https://github.com/a/b"),
             "https://github.com/a/b"
         );
+    }
+
+    #[test]
+    fn test_validate_pe_bytes_rejects_truncated_and_non_pe() {
+        let html = vec![b'<'; 120 * 1024];
+        assert!(validate_pe_bytes(&html).is_err());
+
+        let total_len = 120 * 1024;
+        let mut pe = vec![0u8; total_len];
+        pe[0..2].copy_from_slice(b"MZ");
+        let e_lfanew = 0x80usize;
+        pe[0x3C..0x40].copy_from_slice(&(e_lfanew as u32).to_le_bytes());
+        pe[e_lfanew..e_lfanew + 4].copy_from_slice(b"PE\0\0");
+        pe[e_lfanew + 6..e_lfanew + 8].copy_from_slice(&1u16.to_le_bytes());
+        pe[e_lfanew + 20..e_lfanew + 22].copy_from_slice(&240u16.to_le_bytes());
+
+        let sec = e_lfanew + 24 + 240;
+        let raw_ptr = 0x400u32;
+        let raw_size = (total_len as u32) - raw_ptr;
+        pe[sec + 16..sec + 20].copy_from_slice(&raw_size.to_le_bytes());
+        pe[sec + 20..sec + 24].copy_from_slice(&raw_ptr.to_le_bytes());
+
+        assert!(validate_pe_bytes(&pe).is_ok());
+
+        let truncated = &pe[..total_len - 1024];
+        assert!(validate_pe_bytes(truncated).is_err());
     }
 }

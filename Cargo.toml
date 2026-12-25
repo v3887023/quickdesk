@@ -1,6 +1,6 @@
 [package]
 name = "quickdesk"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 description = "Lightweight RustDesk-compatible TCP tunnel & remote desktop launcher"
 

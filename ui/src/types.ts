@@ -81,6 +81,7 @@ export interface UpdateInfo {
   download_url: string;
   asset_name: string;
   asset_size: number;
+  asset_sha256?: string;
 }
 
 export interface UpdateProgress {
