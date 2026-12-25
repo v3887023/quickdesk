@@ -1,0 +1,21 @@
+# Runtime configuration & secrets
+quickdesk.json
+*.local.json
+
+# Build artifacts & binaries
+quickdesk.exe
+*.exe
+*.old
+*.new
+*.pdb
+target/
+.cargo/
+
+# Frontend dependencies & bundle output
+ui/node_modules/
+ui/dist/
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db

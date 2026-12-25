@@ -1,0 +1,238 @@
+import { Copy, KeyRound, Play, Radio, ShieldCheck, Square, Trash2, Users } from "lucide-react";
+import { api } from "../api";
+import type { AppSnapshot } from "../types";
+
+interface HostViewProps {
+  snap: AppSnapshot;
+  onToast: (kind: "info" | "success" | "warn" | "error", msg: string) => void;
+}
+
+export function HostView({ snap, onToast }: HostViewProps) {
+  const host = snap.config.host;
+  const hasServer =
+    Boolean(snap.config.server.id_server.trim()) && Boolean(snap.config.server.key.trim());
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      {/* Card 1: Host Service & Pairing */}
+      <div className="card">
+        <div className="card-header">
+          <div className="card-title-row">
+            <Radio size={15} style={{ color: "var(--text-muted)" }} />
+            <span>本机被控</span>
+            {snap.host_online ? (
+              <span className="pill pill-green">
+                <span className="pill-dot" />
+                在线
+              </span>
+            ) : (
+              <span className="pill pill-gray">未上线</span>
+            )}
+          </div>
+
+          {snap.host_running ? (
+            <button className="btn btn-sm btn-danger-soft" onClick={() => api.stopHost()}>
+              <Square size={12} />
+              停止服务
+            </button>
+          ) : (
+            <button
+              className="btn btn-sm btn-primary"
+              disabled={!hasServer}
+              onClick={async () => {
+                try {
+                  await api.startHost();
+                } catch (e) {
+                  onToast("error", String(e));
+                }
+              }}
+            >
+              <Play size={12} />
+              启动服务
+            </button>
+          )}
+        </div>
+
+        <div className="card-body">
+          <div className="setting-row">
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <span style={{ color: "var(--text-secondary)", width: 84 }}>本机识别码</span>
+              <span className="mono" style={{ fontSize: 16, fontWeight: 600 }}>
+                {host.host_id}
+              </span>
+              <button
+                className="btn btn-sm"
+                onClick={() => {
+                  navigator.clipboard.writeText(host.host_id);
+                  onToast("success", "已复制本机设备 ID");
+                }}
+              >
+                <Copy size={12} />
+                复制
+              </button>
+            </div>
+            <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+              端口 {host.allowed_ports.join(", ")}
+            </span>
+          </div>
+
+          <div className="setting-row">
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <span style={{ color: "var(--text-secondary)", width: 84 }}>6 位配对码</span>
+              {snap.active_pair_code ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span className="pill pill-green mono" style={{ fontSize: 13 }}>
+                    {snap.active_pair_code.code} · {snap.active_pair_code.remaining_secs}s
+                  </span>
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => {
+                      navigator.clipboard.writeText(snap.active_pair_code!.token);
+                      onToast("success", "已复制完整配对口令");
+                    }}
+                  >
+                    <Copy size={12} />
+                    复制口令
+                  </button>
+                </div>
+              ) : (
+                <span style={{ fontSize: 12, color: "var(--text-muted)" }}>未生成</span>
+              )}
+            </div>
+
+            <button
+              className="btn btn-sm"
+              onClick={async () => {
+                const info = await api.generatePairCode();
+                await navigator.clipboard.writeText(info.token);
+                onToast("success", "已生成 6 位配对码并复制口令");
+              }}
+            >
+              <KeyRound size={12} />
+              {snap.active_pair_code ? "重新生成" : "生成配对码"}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Card 2: Windows One-Click Setup */}
+      <div className="card">
+        <div className="card-header">
+          <div className="card-title-row">
+            <ShieldCheck size={15} style={{ color: "var(--text-muted)" }} />
+            <span>Windows 快捷配置</span>
+          </div>
+        </div>
+        <div className="card-body">
+          <div className="setting-row">
+            <span>后台开机自启 (SYSTEM)</span>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                className="btn btn-sm"
+                onClick={async () => {
+                  try {
+                    const msg = await api.installHostAutostart(true);
+                    onToast("success", msg);
+                  } catch (e) {
+                    onToast("error", String(e));
+                  }
+                }}
+              >
+                安装
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={async () => {
+                  try {
+                    const msg = await api.installHostAutostart(false);
+                    onToast("info", msg);
+                  } catch (e) {
+                    onToast("error", String(e));
+                  }
+                }}
+              >
+                卸载
+              </button>
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <span>RDP 硬件加速与断开防黑屏</span>
+            <button
+              className="btn btn-sm"
+              onClick={async () => {
+                try {
+                  const msg = await api.setupRdpGuard();
+                  onToast("success", msg);
+                } catch (e) {
+                  onToast("error", String(e));
+                }
+              }}
+            >
+              一键配置
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Card 3: Trusted Clients */}
+      <div className="card">
+        <div className="card-header">
+          <div className="card-title-row">
+            <Users size={15} style={{ color: "var(--text-muted)" }} />
+            <span>已信任设备</span>
+            <span className="pill pill-gray tabular">{host.trusted_clients.length}</span>
+          </div>
+        </div>
+        <div className="card-body">
+          {host.trusted_clients.length === 0 ? (
+            <div style={{ color: "var(--text-muted)", fontSize: 12.5 }}>暂无已信任设备</div>
+          ) : (
+            host.trusted_clients.map((tc) => (
+              <div key={tc.public_key} className="setting-row">
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span style={{ fontWeight: 600 }}>{tc.name}</span>
+                  <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                    {tc.public_key.slice(0, 14)}...
+                  </span>
+                </div>
+                <button
+                  className="btn btn-sm btn-danger-soft"
+                  onClick={async () => {
+                    await api.removeTrustedClient(tc.public_key);
+                    onToast("info", `已移除「${tc.name}」的信任授权`);
+                  }}
+                >
+                  <Trash2 size={12} />
+                  移除
+                </button>
+              </div>
+            ))
+          )}
+
+          {snap.host_logs.length > 0 && (
+            <div
+              style={{
+                marginTop: 10,
+                paddingTop: 10,
+                borderTop: "1px solid var(--border-hairline)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 3,
+              }}
+            >
+              {snap.host_logs
+                .slice(-4)
+                .reverse()
+                .map((line, i) => (
+                  <div key={i} className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                    {line}
+                  </div>
+                ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

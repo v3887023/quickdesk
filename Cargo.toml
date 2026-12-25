@@ -1,0 +1,42 @@
+[package]
+name = "quickdesk"
+version = "0.2.0"
+edition = "2021"
+description = "Lightweight RustDesk-compatible TCP tunnel & remote desktop launcher"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["full"] }
+bytes = "1"
+futures-util = { version = "0.3", features = ["sink"] }
+anyhow = "1"
+uuid = { version = "1", features = ["v4"] }
+prost = "0.13"
+
+# Pure-Rust NaCl / Ed25519 / Blake2b / SHA-256 (zero C/vcpkg dependencies)
+crypto_box = "0.9"
+crypto_secretbox = "0.1"
+ed25519-dalek = "2"
+blake2 = "0.10"
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+tauri = { version = "2", features = ["tray-icon", "custom-protocol"] }
+tauri-plugin-single-instance = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Registry", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Networking_WinInet"] }

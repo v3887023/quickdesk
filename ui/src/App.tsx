@@ -1,0 +1,318 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ArrowUpCircle, Minus, Monitor, Radio, Settings, Square, X } from "lucide-react";
+import { api } from "./api";
+import { DevicesView } from "./components/DevicesView";
+import { HostView } from "./components/HostView";
+import {
+  DeleteConfirmModal,
+  DeviceModal,
+  ManageGroupsModal,
+  UpdateModal,
+} from "./components/Modals";
+import { SettingsView } from "./components/SettingsView";
+import type { AppSnapshot, DeviceConfig, NavTab, ToastMessage } from "./types";
+
+export function App() {
+  const [snap, setSnap] = useState<AppSnapshot | null>(null);
+  const [tab, setTab] = useState<NavTab>("devices");
+  const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [deviceModal, setDeviceModal] = useState<{ open: boolean; editing: DeviceConfig | null }>({
+    open: false,
+    editing: null,
+  });
+  const [deleteTarget, setDeleteTarget] = useState<DeviceConfig | null>(null);
+  const [manageGroupsOpen, setManageGroupsOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const toastSeq = useRef(0);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  const pushToast = useCallback(
+    (kind: "info" | "success" | "warn" | "error", message: string) => {
+      const id = ++toastSeq.current;
+      setToasts((prev) => [...prev.slice(-2), { id, kind, message }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 3400);
+    },
+    []
+  );
+
+  useEffect(() => {
+    api.getState().then(setSnap);
+    let unState: (() => void) | undefined;
+    let unToast: (() => void) | undefined;
+    api.onStateChanged(setSnap).then((u) => {
+      unState = u;
+    });
+    api.onToast((t) => pushToast(t.kind, t.message)).then((u) => {
+      unToast = u;
+    });
+    return () => {
+      unState?.();
+      unToast?.();
+    };
+  }, [pushToast]);
+
+  useEffect(() => {
+    const theme = snap?.config.theme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [snap?.config.theme]);
+
+  useEffect(() => {
+    if (!snap?.active_pair_code) return;
+    const t = window.setInterval(() => {
+      api.getState().then(setSnap);
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [Boolean(snap?.active_pair_code)]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setTab("devices");
+        window.setTimeout(() => searchRef.current?.focus(), 20);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const handleRefresh = async () => {
+    try {
+      const res = await api.refreshOnline();
+      pushToast("success", `已同步状态（${res.online_count} 台在线 · ${res.rtt_ms}ms）`);
+    } catch (e) {
+      const msg = String(e);
+      if (msg !== "正在刷新中") {
+        pushToast("warn", `状态同步失败: ${msg}`);
+      }
+    }
+  };
+
+  if (!snap) {
+    return (
+      <div
+        style={{
+          height: "100vh",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: "var(--text-muted)",
+        }}
+      >
+        正在加载 QuickDesk...
+      </div>
+    );
+  }
+
+  const win = getCurrentWindow();
+  const groupCountsMap = new Map<string, number>();
+  for (const g of snap.config.groups ?? []) {
+    const t = g.trim();
+    if (t) groupCountsMap.set(t, 0);
+  }
+  for (const d of snap.config.devices) {
+    const g = d.group.trim();
+    if (g) groupCountsMap.set(g, (groupCountsMap.get(g) ?? 0) + 1);
+  }
+  const groupEntries = Array.from(groupCountsMap.entries()).sort((a, b) =>
+    a[0].localeCompare(b[0])
+  );
+  const existingGroups = groupEntries.map(([g]) => g);
+  const hasServer = Boolean(snap.config.server.id_server.trim());
+  const rtt = snap.server_rtt_ms;
+  const totalCount = snap.config.devices.length;
+  const onlineCount = snap.config.devices.filter((d) => snap.online[d.peer_id]).length;
+  const connCount = Object.values(snap.connected).filter(Boolean).length;
+
+  return (
+    <div className="app-shell">
+      {/* Unified Frameless Top Navigation Bar */}
+      <header className="topbar" data-tauri-drag-region>
+        <div className="topbar-left" data-tauri-drag-region>
+          <nav className="top-nav">
+            <button
+              className={`top-nav-btn ${tab === "devices" ? "active" : ""}`}
+              onClick={() => setTab("devices")}
+            >
+              <Monitor size={14} strokeWidth={1.8} />
+              <span>我的设备</span>
+            </button>
+            <button
+              className={`top-nav-btn ${tab === "host" ? "active" : ""}`}
+              onClick={() => setTab("host")}
+            >
+              <Radio size={14} strokeWidth={1.8} />
+              <span>本机被控</span>
+              {snap.host_online && <span className="nav-live-dot" />}
+            </button>
+            <button
+              className={`top-nav-btn ${tab === "settings" ? "active" : ""}`}
+              onClick={() => setTab("settings")}
+            >
+              <Settings size={14} strokeWidth={1.8} />
+              <span>设置</span>
+            </button>
+          </nav>
+        </div>
+
+        <div className="topbar-right">
+          <div className="win-controls">
+            <button className="win-btn" title="最小化" onClick={() => win.minimize()}>
+              <Minus size={15} />
+            </button>
+            <button className="win-btn" title="最大化 / 还原" onClick={() => win.toggleMaximize()}>
+              <Square size={12} />
+            </button>
+            <button
+              className="win-btn close"
+              title={snap.config.minimize_to_tray ? "最小化到托盘" : "关闭"}
+              onClick={() => win.close()}
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="page-scroll">
+        <div className="page-container">
+          {tab === "devices" && (
+            <DevicesView
+              snap={snap}
+              selectedGroup={selectedGroup}
+              onSelectGroup={setSelectedGroup}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              searchInputRef={searchRef}
+              onRefresh={handleRefresh}
+              onAddDevice={() => setDeviceModal({ open: true, editing: null })}
+              onEditDevice={(dev) => setDeviceModal({ open: true, editing: dev })}
+              onAskDelete={setDeleteTarget}
+              onOpenManageGroups={() => setManageGroupsOpen(true)}
+              onOpenSettingsTab={() => setTab("settings")}
+              onToast={pushToast}
+            />
+          )}
+          {tab === "host" && <HostView snap={snap} onToast={pushToast} />}
+          {tab === "settings" && <SettingsView snap={snap} onToast={pushToast} />}
+        </div>
+      </main>
+
+      {/* Bottom Status Bar */}
+      <footer className="statusbar">
+        <div className="statusbar-left">
+          <button
+            type="button"
+            className="statusbar-btn"
+            title="前往服务器设置"
+            onClick={() => setTab("settings")}
+          >
+            <span
+              className="nav-live-dot"
+              style={{
+                background: hasServer ? (rtt !== null ? "#22c55e" : "#3b82f6") : "#f59e0b",
+              }}
+            />
+            <span>{hasServer ? snap.config.server.id_server : "未配置服务器"}</span>
+            {rtt !== null && <span className="mono">{rtt}ms</span>}
+          </button>
+
+          <span className="statusbar-sep" />
+
+          <button
+            type="button"
+            className="statusbar-btn"
+            title="前往本机被控"
+            onClick={() => setTab("host")}
+          >
+            <span
+              className="nav-live-dot"
+              style={{ background: snap.host_online ? "#22c55e" : "var(--text-muted)" }}
+            />
+            <span>本机被控: {snap.host_online ? "在线" : "未启动"}</span>
+          </button>
+        </div>
+
+        <div className="statusbar-right">
+          {snap.latest_update?.has_update && (
+            <>
+              <button
+                type="button"
+                className="update-pill"
+                onClick={() => setUpdateModalOpen(true)}
+              >
+                <ArrowUpCircle size={12} />
+                <span>新版本 v{snap.latest_update.latest_version}</span>
+              </button>
+              <span className="statusbar-sep" />
+            </>
+          )}
+          <span className="tabular">
+            {onlineCount} / {totalCount} 台在线
+            {connCount > 0 ? ` · ${connCount} 个连接中` : ""}
+          </span>
+        </div>
+      </footer>
+
+      {deviceModal.open && (
+        <DeviceModal
+          editing={deviceModal.editing}
+          existingGroups={existingGroups}
+          onClose={() => setDeviceModal({ open: false, editing: null })}
+          onToast={pushToast}
+        />
+      )}
+      {deleteTarget && (
+        <DeleteConfirmModal
+          device={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onToast={pushToast}
+        />
+      )}
+      {manageGroupsOpen && (
+        <ManageGroupsModal
+          groups={groupEntries}
+          onClose={() => setManageGroupsOpen(false)}
+          onRenamed={(oldName, newName) => {
+            if (selectedGroup === oldName) setSelectedGroup(newName);
+          }}
+          onDeleted={(name) => {
+            if (selectedGroup === name) setSelectedGroup(null);
+          }}
+          onToast={pushToast}
+        />
+      )}
+      {updateModalOpen && snap.latest_update && (
+        <UpdateModal
+          info={snap.latest_update}
+          onClose={() => setUpdateModalOpen(false)}
+          onToast={pushToast}
+        />
+      )}
+
+      <div className="toast-stack">
+        {toasts.map((t) => {
+          const dotColor =
+            t.kind === "success"
+              ? "#22c55e"
+              : t.kind === "warn"
+                ? "#f59e0b"
+                : t.kind === "error"
+                  ? "#ef4444"
+                  : "#60a5fa";
+          return (
+            <div key={t.id} className="toast-item">
+              <span className="toast-dot" style={{ background: dotColor }} />
+              <span>{t.message}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

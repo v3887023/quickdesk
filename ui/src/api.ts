@@ -1,0 +1,123 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AppSnapshot,
+  DeviceConfig,
+  PairCodeInfo,
+  RefreshResult,
+  ServerConfig,
+  UpdateInfo,
+  UpdateProgress,
+} from "./types";
+
+export const api = {
+  getState: () => invoke<AppSnapshot>("get_state"),
+  refreshOnline: () => invoke<RefreshResult>("refresh_online"),
+  connectDevice: (devId: string) => invoke<void>("connect_device", { devId }),
+  disconnectDevice: (devId: string) => invoke<void>("disconnect_device", { devId }),
+  setDevicePreset: (
+    devId: string,
+    preset: string,
+    width?: number,
+    height?: number,
+    fullscreen?: boolean
+  ) => invoke<void>("set_device_preset", { devId, preset, width, height, fullscreen }),
+  toggleDevicePin: (devId: string) => invoke<boolean>("toggle_device_pin", { devId }),
+  saveDevice: (device: DeviceConfig) => invoke<void>("save_device", { device }),
+  deleteDevice: (devId: string) => invoke<void>("delete_device", { devId }),
+  pairDevice: (params: {
+    tokenOrId: string;
+    code: string;
+    alias: string;
+    group: string;
+    mode: string;
+    forceRelay: boolean;
+  }) => invoke<string>("pair_device", params),
+  startHost: () => invoke<void>("start_host"),
+  stopHost: () => invoke<void>("stop_host"),
+  generatePairCode: () => invoke<PairCodeInfo>("generate_pair_code"),
+  removeTrustedClient: (publicKey: string) =>
+    invoke<void>("remove_trusted_client", { publicKey }),
+  installHostAutostart: (install: boolean) =>
+    invoke<string>("install_host_autostart", { install }),
+  setupRdpGuard: () => invoke<string>("setup_rdp_guard"),
+  parseRustdeskConfig: (encoded: string) =>
+    invoke<ServerConfig>("parse_rustdesk_config", { encoded }),
+  importLocalRustdesk: () => invoke<ServerConfig>("import_local_rustdesk"),
+  saveServerSettings: (server: ServerConfig, rustdeskExePath: string) =>
+    invoke<void>("save_server_settings", { server, rustdeskExePath }),
+  updateGeneralSettings: (params: {
+    minimizeToTray: boolean;
+    autoRefreshOnline: boolean;
+    autoCheckUpdate: boolean;
+    hideRdpBar: boolean;
+    theme: string;
+    autostart: boolean;
+  }) => invoke<void>("update_general_settings", params),
+  addGroup: (name: string) => invoke<void>("add_group", { name }),
+  renameGroup: (oldName: string, newName: string) =>
+    invoke<void>("rename_group", { oldName, newName }),
+  deleteGroup: (name: string) => invoke<void>("delete_group", { name }),
+  readClipboard: () => invoke<string>("read_clipboard"),
+  showMainWindow: () => invoke<void>("show_main_window"),
+  hideTrayMenu: () => invoke<void>("hide_tray_menu"),
+  checkUpdate: () => invoke<UpdateInfo>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
+  quitApp: () => invoke<void>("quit_app"),
+  onStateChanged: (cb: (snap: AppSnapshot) => void): Promise<UnlistenFn> =>
+    listen<AppSnapshot>("state-changed", (e) => cb(e.payload)),
+  onUpdateProgress: (cb: (progress: UpdateProgress) => void): Promise<UnlistenFn> =>
+    listen<UpdateProgress>("update-progress", (e) => cb(e.payload)),
+  onToast: (
+    cb: (toast: { kind: "info" | "success" | "warn" | "error"; message: string }) => void
+  ): Promise<UnlistenFn> =>
+    listen<{ kind: "info" | "success" | "warn" | "error"; message: string }>(
+      "toast",
+      (e) => cb(e.payload)
+    ),
+};
+
+export function maskId(id: string): string {
+  if (id.length <= 4) return id;
+  return `${id.slice(0, 3)}···${id.slice(-3)}`;
+}
+
+export function modeLabel(mode: string): string {
+  switch (mode) {
+    case "rdp":
+      return "RDP";
+    case "vnc":
+      return "VNC";
+    case "rustdesk":
+      return "RustDesk";
+    case "ssh":
+      return "SSH";
+    default:
+      return "TCP";
+  }
+}
+
+export function presetLabel(devOrPreset: string | DeviceConfig): string {
+  const preset = typeof devOrPreset === "string" ? devOrPreset : devOrPreset.rdp_preset;
+  switch (preset) {
+    case "fullscreen_auto":
+      return "自适应";
+    case "4k_fullscreen":
+      return "4K";
+    case "2k_fullscreen":
+    case "2k_window":
+      return "2K";
+    case "1080p_fullscreen":
+    case "1080p_window":
+      return "1080P";
+    case "custom": {
+      if (typeof devOrPreset !== "string" && devOrPreset.rdp_width >= 640 && devOrPreset.rdp_height >= 480) {
+        return `${devOrPreset.rdp_width}×${devOrPreset.rdp_height}`;
+      }
+      return "自定义";
+    }
+    default:
+      return "2K";
+  }
+}

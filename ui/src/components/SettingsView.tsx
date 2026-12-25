@@ -1,0 +1,508 @@
+import { useEffect, useState } from "react";
+import {
+  ArrowUpCircle,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Info,
+  Moon,
+  RefreshCw,
+  Server,
+  Sliders,
+  Sun,
+  Wrench,
+} from "lucide-react";
+import { api } from "../api";
+import type { AppSnapshot, UpdateProgress } from "../types";
+
+interface SettingsViewProps {
+  snap: AppSnapshot;
+  onToast: (kind: "info" | "success" | "warn" | "error", msg: string) => void;
+}
+
+type SettingsSection = "general" | "server" | "tools" | "about";
+
+export function SettingsView({ snap, onToast }: SettingsViewProps) {
+  const [section, setSection] = useState<SettingsSection>("general");
+  const [pasteStr, setPasteStr] = useState("");
+  const [idServer, setIdServer] = useState(snap.config.server.id_server);
+  const [relayServer, setRelayServer] = useState(snap.config.server.relay_server);
+  const [srvKey, setSrvKey] = useState(snap.config.server.key);
+  const [showKey, setShowKey] = useState(false);
+  const [rdPath, setRdPath] = useState(snap.config.rustdesk_exe_path);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    api.onUpdateProgress((p) => {
+      setUpdateProgress(p);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    setIdServer(snap.config.server.id_server);
+    setRelayServer(snap.config.server.relay_server);
+    setSrvKey(snap.config.server.key);
+    setRdPath(snap.config.rustdesk_exe_path);
+  }, [
+    snap.config.server.id_server,
+    snap.config.server.relay_server,
+    snap.config.server.key,
+    snap.config.rustdesk_exe_path,
+  ]);
+
+  const updateGeneral = async (patch: {
+    minimizeToTray?: boolean;
+    autoRefreshOnline?: boolean;
+    autoCheckUpdate?: boolean;
+    hideRdpBar?: boolean;
+    theme?: string;
+    autostart?: boolean;
+  }) => {
+    try {
+      await api.updateGeneralSettings({
+        minimizeToTray: patch.minimizeToTray ?? snap.config.minimize_to_tray,
+        autoRefreshOnline: patch.autoRefreshOnline ?? snap.config.auto_refresh_online,
+        autoCheckUpdate: patch.autoCheckUpdate ?? snap.config.auto_check_update,
+        hideRdpBar: patch.hideRdpBar ?? snap.config.hide_rdp_bar,
+        theme: patch.theme ?? snap.config.theme,
+        autostart: patch.autostart ?? snap.autostart_enabled,
+      });
+      if (patch.autostart !== undefined) {
+        onToast("success", patch.autostart ? "已开启开机静默自启" : "已关闭开机自启");
+      }
+      if (patch.hideRdpBar !== undefined) {
+        onToast(
+          "info",
+          patch.hideRdpBar ? "已开启：全屏 RDP 隐藏顶部工具条" : "已关闭：全屏 RDP 显示顶部工具条"
+        );
+      }
+    } catch (e) {
+      onToast("error", String(e));
+    }
+  };
+
+  return (
+    <div className="settings-layout">
+      {/* Left Category Nav */}
+      <nav className="settings-nav">
+        <button
+          type="button"
+          className={`settings-nav-btn ${section === "general" ? "active" : ""}`}
+          onClick={() => setSection("general")}
+        >
+          <Sliders size={14} strokeWidth={1.8} />
+          <span>常规</span>
+        </button>
+        <button
+          type="button"
+          className={`settings-nav-btn ${section === "server" ? "active" : ""}`}
+          onClick={() => setSection("server")}
+        >
+          <Server size={14} strokeWidth={1.8} />
+          <span>中继服务器</span>
+        </button>
+        <button
+          type="button"
+          className={`settings-nav-btn ${section === "tools" ? "active" : ""}`}
+          onClick={() => setSection("tools")}
+        >
+          <Wrench size={14} strokeWidth={1.8} />
+          <span>实用工具</span>
+        </button>
+        <button
+          type="button"
+          className={`settings-nav-btn ${section === "about" ? "active" : ""}`}
+          onClick={() => setSection("about")}
+        >
+          <Info size={14} strokeWidth={1.8} />
+          <span>关于</span>
+        </button>
+      </nav>
+
+      {/* Right Content Pane */}
+      <div>
+        {section === "general" && (
+          <div className="card">
+            <div className="card-header">
+              <div className="card-title-row">
+                <Sliders size={15} style={{ color: "var(--text-muted)" }} />
+                <span>常规</span>
+              </div>
+              <div className="segmented">
+                <button
+                  className={`seg-btn ${snap.config.theme !== "dark" ? "active" : ""}`}
+                  onClick={() => updateGeneral({ theme: "light" })}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <Sun size={12} /> 浅色
+                  </span>
+                </button>
+                <button
+                  className={`seg-btn ${snap.config.theme === "dark" ? "active" : ""}`}
+                  onClick={() => updateGeneral({ theme: "dark" })}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <Moon size={12} /> 深色
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="card-body">
+              {[
+                {
+                  label: "关闭窗口时最小化到托盘",
+                  checked: snap.config.minimize_to_tray,
+                  onToggle: () => updateGeneral({ minimizeToTray: !snap.config.minimize_to_tray }),
+                },
+                {
+                  label: "开机静默启动到托盘",
+                  checked: snap.autostart_enabled,
+                  onToggle: () => updateGeneral({ autostart: !snap.autostart_enabled }),
+                },
+                {
+                  label: "每 30 秒自动刷新在线状态",
+                  checked: snap.config.auto_refresh_online,
+                  onToggle: () =>
+                    updateGeneral({ autoRefreshOnline: !snap.config.auto_refresh_online }),
+                },
+                {
+                  label: "启动时自动检查更新",
+                  checked: snap.config.auto_check_update,
+                  onToggle: () =>
+                    updateGeneral({ autoCheckUpdate: !snap.config.auto_check_update }),
+                },
+                {
+                  label: "隐藏 RDP 全屏顶部工具条",
+                  hint: "Ctrl+Alt+Break",
+                  checked: snap.config.hide_rdp_bar,
+                  onToggle: () => updateGeneral({ hideRdpBar: !snap.config.hide_rdp_bar }),
+                },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  className="setting-row"
+                  style={{ cursor: "pointer" }}
+                  onClick={item.onToggle}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                    <span>{item.label}</span>
+                    {item.hint && <span className="kbd-hint">{item.hint}</span>}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={item.checked}
+                    className={`switch ${item.checked ? "on" : ""}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      item.onToggle();
+                    }}
+                  >
+                    <span className="switch-thumb" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {section === "server" && (
+          <div className="card">
+            <div className="card-header">
+              <div className="card-title-row">
+                <Server size={15} style={{ color: "var(--text-muted)" }} />
+                <span>中继服务器</span>
+              </div>
+              <button
+                className="btn btn-sm"
+                onClick={async () => {
+                  try {
+                    const srv = await api.importLocalRustdesk();
+                    setIdServer(srv.id_server);
+                    setRelayServer(srv.relay_server);
+                    setSrvKey(srv.key);
+                    onToast("success", "已导入本机 RustDesk 配置，请点击保存");
+                  } catch (e) {
+                    onToast("warn", String(e));
+                  }
+                }}
+              >
+                从本机导入
+              </button>
+            </div>
+
+            <div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", gap: 8 }}>
+                <input
+                  className="input"
+                  value={pasteStr}
+                  onChange={(e) => setPasteStr(e.target.value)}
+                  placeholder="粘贴 RustDesk 配置串..."
+                />
+                <button
+                  className="btn"
+                  onClick={async () => {
+                    try {
+                      const srv = await api.parseRustdeskConfig(pasteStr);
+                      setIdServer(srv.id_server);
+                      setRelayServer(srv.relay_server);
+                      setSrvKey(srv.key);
+                      onToast("success", "配置串解析成功，请点击保存");
+                    } catch (e) {
+                      onToast("error", String(e));
+                    }
+                  }}
+                >
+                  解析
+                </button>
+              </div>
+
+              <div className="field-row">
+                <div className="field">
+                  <label className="field-label">ID 服务器</label>
+                  <input
+                    className="input"
+                    value={idServer}
+                    onChange={(e) => setIdServer(e.target.value)}
+                    placeholder="remote.example.com"
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label">中继服务器</label>
+                  <input
+                    className="input"
+                    value={relayServer}
+                    onChange={(e) => setRelayServer(e.target.value)}
+                    placeholder="留空则同 ID 服务器"
+                  />
+                </div>
+              </div>
+
+              <div className="field-row">
+                <div className="field">
+                  <label className="field-label">公钥 Key</label>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input
+                      className="input"
+                      type={showKey ? "text" : "password"}
+                      value={srvKey}
+                      onChange={(e) => setSrvKey(e.target.value)}
+                      placeholder="服务端公钥"
+                    />
+                    <button
+                      className="btn"
+                      style={{ width: 34, padding: 0 }}
+                      onClick={() => setShowKey(!showKey)}
+                    >
+                      {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                  </div>
+                </div>
+                <div className="field">
+                  <label className="field-label">原版 RustDesk 路径</label>
+                  <input
+                    className="input"
+                    value={rdPath}
+                    onChange={(e) => setRdPath(e.target.value)}
+                    placeholder="可选"
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    try {
+                      await api.saveServerSettings(
+                        {
+                          id_server: idServer,
+                          relay_server: relayServer,
+                          key: srvKey,
+                        },
+                        rdPath
+                      );
+                      onToast("success", "服务器配置已保存");
+                    } catch (e) {
+                      onToast("error", String(e));
+                    }
+                  }}
+                >
+                  保存配置
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {section === "tools" && (
+          <div className="card">
+            <div className="card-header">
+              <div className="card-title-row">
+                <Wrench size={15} style={{ color: "var(--text-muted)" }} />
+                <span>实用工具</span>
+              </div>
+            </div>
+            <div className="card-body">
+              <div className="setting-row">
+                <span>禁用客户端 RDP UDP（解决部分网络卡顿）</span>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => {
+                    navigator.clipboard.writeText(
+                      'REG ADD "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\Client" /v fClientDisableUDP /t REG_DWORD /d 1 /f'
+                    );
+                    onToast("success", "已复制命令");
+                  }}
+                >
+                  <Copy size={12} />
+                  复制命令
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {section === "about" && (
+          <div className="card">
+            <div className="card-header">
+              <div className="card-title-row">
+                <Info size={15} style={{ color: "var(--text-muted)" }} />
+                <span>关于 QuickDesk</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={snap.update_checking || installingUpdate}
+                onClick={async () => {
+                  try {
+                    await api.checkUpdate();
+                  } catch {
+                    // toast emitted by backend
+                  }
+                }}
+              >
+                <RefreshCw
+                  size={12}
+                  className={snap.update_checking ? "spin-turn" : ""}
+                />
+                {snap.update_checking ? "检查中..." : "检查更新"}
+              </button>
+            </div>
+            <div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="setting-row">
+                <span>当前版本</span>
+                <span className="pill pill-gray mono">v{snap.app_version}</span>
+              </div>
+
+              <div className="setting-row">
+                <span>GitHub 仓库</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => api.openUrl("https://github.com/v3887023/quickdesk")}
+                >
+                  <ExternalLink size={12} />
+                  v3887023/quickdesk
+                </button>
+              </div>
+
+              {snap.latest_update?.has_update && (
+                <div
+                  style={{
+                    marginTop: 4,
+                    padding: 12,
+                    borderRadius: 10,
+                    border: "1px solid var(--border-strong)",
+                    background: "var(--bg-subtle)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600 }}>
+                      <ArrowUpCircle size={15} style={{ color: "#22c55e" }} />
+                      发现新版本 v{snap.latest_update.latest_version}
+                    </span>
+                    {snap.latest_update.asset_size > 0 && (
+                      <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                        {(snap.latest_update.asset_size / (1024 * 1024)).toFixed(1)} MB
+                      </span>
+                    )}
+                  </div>
+
+                  {snap.latest_update.release_notes && (
+                    <div className="release-notes-box">
+                      {snap.latest_update.release_notes}
+                    </div>
+                  )}
+
+                  {installingUpdate && updateProgress && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          fontSize: 12,
+                          color: "var(--text-secondary)",
+                        }}
+                      >
+                        <span>{updateProgress.stage}</span>
+                        <span className="mono">{updateProgress.percent}%</span>
+                      </div>
+                      <div className="progress-track">
+                        <div className="progress-fill" style={{ width: `${updateProgress.percent}%` }} />
+                      </div>
+                    </div>
+                  )}
+
+                  <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={installingUpdate}
+                      onClick={() => api.openUrl(snap.latest_update!.html_url)}
+                    >
+                      <ExternalLink size={12} />
+                      查看更新日志
+                    </button>
+                    {snap.latest_update.download_url && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={installingUpdate}
+                        onClick={async () => {
+                          setInstallingUpdate(true);
+                          try {
+                            await api.installUpdate();
+                          } catch (e) {
+                            setInstallingUpdate(false);
+                            onToast("error", String(e));
+                          }
+                        }}
+                      >
+                        <Download size={12} />
+                        {installingUpdate ? "正在更新..." : "立即下载并更新"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,123 @@
+export interface ServerConfig {
+  id_server: string;
+  relay_server: string;
+  key: string;
+}
+
+export interface TrustedClient {
+  client_id: string;
+  name: string;
+  public_key: string;
+}
+
+export interface HostConfig {
+  enabled: boolean;
+  host_id: string;
+  host_uuid: string;
+  host_sk_b64: string;
+  allowed_ports: number[];
+  fallback_password: string;
+  trusted_clients: TrustedClient[];
+}
+
+export interface DeviceConfig {
+  id: string;
+  name: string;
+  os: string;
+  mode: string;
+  peer_id: string;
+  auth_mode: string;
+  peer_pk_b64: string;
+  password: string;
+  remote_host: string;
+  remote_port: number;
+  local_port: number;
+  force_relay: boolean;
+  rdp_preset: string;
+  rdp_width: number;
+  rdp_height: number;
+  rdp_fullscreen: boolean;
+  custom_cmd: string;
+  pinned: boolean;
+  group: string;
+  last_connected_ts: number;
+}
+
+export interface AppConfig {
+  my_id: string;
+  client_name: string;
+  client_sk_b64: string;
+  server: ServerConfig;
+  rustdesk_exe_path: string;
+  host: HostConfig;
+  devices: DeviceConfig[];
+  minimize_to_tray: boolean;
+  auto_refresh_online: boolean;
+  auto_check_update: boolean;
+  hide_rdp_bar: boolean;
+  theme: "light" | "dark" | string;
+  groups: string[];
+  window_width?: number;
+  window_height?: number;
+  window_maximized?: boolean;
+}
+
+export interface PairCodeInfo {
+  code: string;
+  token: string;
+  remaining_secs: number;
+}
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  release_name: string;
+  release_notes: string;
+  published_at: string;
+  html_url: string;
+  download_url: string;
+  asset_name: string;
+  asset_size: number;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number;
+  percent: number;
+  stage: string;
+}
+
+export interface AppSnapshot {
+  config: AppConfig;
+  online: Record<string, boolean>;
+  statuses: Record<string, string>;
+  connected: Record<string, boolean>;
+  conn_states: Record<string, string>;
+  modes: Record<string, string>;
+  server_rtt_ms: number | null;
+  refreshing_online: boolean;
+  host_online: boolean;
+  host_running: boolean;
+  host_status: string;
+  host_logs: string[];
+  active_pair_code: PairCodeInfo | null;
+  autostart_enabled: boolean;
+  app_version: string;
+  latest_update: UpdateInfo | null;
+  update_checking: boolean;
+}
+
+export interface RefreshResult {
+  online_count: number;
+  total_count: number;
+  rtt_ms: number;
+}
+
+export interface ToastMessage {
+  id: number;
+  kind: "info" | "success" | "warn" | "error";
+  message: string;
+}
+
+export type NavTab = "devices" | "host" | "settings";
