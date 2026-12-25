@@ -835,6 +835,12 @@ function formatBytesMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatSpeed(bps?: number): string {
+  if (!bps || bps <= 0) return "";
+  if (bps >= 1024 * 1024) return ` · ${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  return ` · ${Math.round(bps / 1024)} KB/s`;
+}
+
 export function UpdateModal({
   info,
   autoStart = false,
@@ -927,6 +933,7 @@ export function UpdateModal({
                   {progress.total > 0
                     ? ` (${formatBytesMb(progress.downloaded)} / ${formatBytesMb(progress.total)})`
                     : ""}
+                  {formatSpeed(progress.speed_bps)}
                 </span>
               </div>
               <div className="progress-track">

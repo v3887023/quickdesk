@@ -10,8 +10,8 @@ pub const RELEASES_PAGE_URL: &str = "https://github.com/v3887023/quickdesk/relea
 
 pub const BUILTIN_MIRRORS: &[(&str, &str)] = &[
     ("ghproxy.net", "https://ghproxy.net/"),
-    ("hk.gh-proxy.com", "https://hk.gh-proxy.com/"),
     ("gh-proxy.com", "https://gh-proxy.com/"),
+    ("hk.gh-proxy.com", "https://hk.gh-proxy.com/"),
 ];
 
 pub fn current_version() -> &'static str {
@@ -50,6 +50,7 @@ pub struct UpdateProgress {
     pub downloaded: u64,
     pub total: u64,
     pub percent: u8,
+    pub speed_bps: u64,
     pub stage: String,
 }
 
@@ -379,14 +380,18 @@ mod win_impl {
         url: &str,
         label: &str,
         expected_size: u64,
+        enforce_min_speed: bool,
         new_path: &std::path::Path,
         on_progress: &impl Fn(UpdateProgress),
     ) -> Result<u64> {
+        use std::time::{Duration, Instant};
+
         let _ = std::fs::remove_file(new_path);
         on_progress(UpdateProgress {
             downloaded: 0,
             total: expected_size,
             percent: 0,
+            speed_bps: 0,
             stage: format!("正在通过 {} 连接...", label),
         });
 
@@ -401,6 +406,8 @@ mod win_impl {
         let mut chunk = [0u8; 64 * 1024];
         let mut downloaded: u64 = 0;
         let mut last_pct: u8 = 255;
+        let start = Instant::now();
+        let mut last_emit = Instant::now();
 
         loop {
             let mut read: u32 = 0;
@@ -422,17 +429,30 @@ mod win_impl {
             file.write_all(&chunk[..read as usize])?;
             downloaded += read as u64;
 
+            let elapsed = start.elapsed();
+            let speed_bps = (downloaded as f64 / elapsed.as_secs_f64().max(0.05)) as u64;
+            if enforce_min_speed
+                && elapsed >= Duration::from_secs(3)
+                && speed_bps < 120 * 1024
+            {
+                drop(file);
+                let _ = std::fs::remove_file(new_path);
+                bail!("当前线路速度过慢，切换备用线路");
+            }
+
             let pct = if total > 0 {
                 ((downloaded.saturating_mul(100)) / total).min(100) as u8
             } else {
                 0
             };
-            if pct != last_pct {
+            if pct != last_pct || last_emit.elapsed() >= Duration::from_millis(300) {
                 last_pct = pct;
+                last_emit = Instant::now();
                 on_progress(UpdateProgress {
                     downloaded,
                     total,
                     percent: pct,
+                    speed_bps,
                     stage: format!("正在通过 {} 下载...", label),
                 });
             }
@@ -485,20 +505,28 @@ mod win_impl {
                 candidates.push(("GitHub 直连".to_string(), download_url.to_string()));
             }
             _ => {
+                candidates.push(("GitHub 直连".to_string(), download_url.to_string()));
                 for (name, prefix) in BUILTIN_MIRRORS {
                     candidates.push((
                         format!("镜像 {}", name),
                         apply_mirror_prefix(prefix, download_url),
                     ));
                 }
-                candidates.push(("GitHub 直连".to_string(), download_url.to_string()));
             }
         }
 
         let mut downloaded_len = None;
         let mut last_err = anyhow!("下载更新包失败");
-        for (label, url) in &candidates {
-            match download_single_candidate(url, label, expected_size, &new_path, &on_progress) {
+        for (idx, (label, url)) in candidates.iter().enumerate() {
+            let enforce_min_speed = idx + 1 < candidates.len();
+            match download_single_candidate(
+                url,
+                label,
+                expected_size,
+                enforce_min_speed,
+                &new_path,
+                &on_progress,
+            ) {
                 Ok(len) => {
                     downloaded_len = Some(len);
                     break;
@@ -518,6 +546,7 @@ mod win_impl {
             downloaded: meta_len,
             total: meta_len,
             percent: 100,
+            speed_bps: 0,
             stage: "正在准备替换并重启...".to_string(),
         });
 

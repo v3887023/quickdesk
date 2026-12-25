@@ -87,6 +87,7 @@ export interface UpdateProgress {
   downloaded: number;
   total: number;
   percent: number;
+  speed_bps?: number;
   stage: string;
 }
 

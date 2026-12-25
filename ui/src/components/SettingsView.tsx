@@ -525,7 +525,14 @@ export function SettingsView({ snap, onToast }: SettingsViewProps) {
                         }}
                       >
                         <span>{updateProgress.stage}</span>
-                        <span className="mono">{updateProgress.percent}%</span>
+                        <span className="mono">
+                          {updateProgress.percent}%
+                          {updateProgress.speed_bps && updateProgress.speed_bps > 0
+                            ? updateProgress.speed_bps >= 1024 * 1024
+                              ? ` · ${(updateProgress.speed_bps / (1024 * 1024)).toFixed(1)} MB/s`
+                              : ` · ${Math.round(updateProgress.speed_bps / 1024)} KB/s`
+                            : ""}
+                        </span>
                       </div>
                       <div className="progress-track">
                         <div className="progress-fill" style={{ width: `${updateProgress.percent}%` }} />
