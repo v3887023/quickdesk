@@ -106,6 +106,38 @@ pub fn save_server_settings(
 }
 
 #[tauri::command]
+pub fn sync_autostart_path(
+    app: AppHandle,
+    backend: State<'_, Arc<AppBackend>>,
+) -> Result<(), String> {
+    crate::edition::require_standard()?;
+    let result = if crate::platform::is_user_autostart_enabled() {
+        set_user_autostart(true).map_err(|e| e.to_string())
+    } else {
+        Err("开机自启未开启".to_string())
+    };
+    backend.refresh_system_flags();
+    emit_state_and_tray(&app, &backend);
+    result
+}
+
+#[tauri::command]
+pub fn open_install_dir() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
+        let dir = exe.parent().ok_or("无法定位程序目录")?;
+        std::process::Command::new("explorer.exe")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("打开目录失败: {}", e))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    Err("当前平台不支持打开安装目录".to_string())
+}
+
+#[tauri::command]
 pub fn update_general_settings(
     app: AppHandle,
     backend: State<'_, Arc<AppBackend>>,
@@ -118,8 +150,10 @@ pub fn update_general_settings(
     theme: String,
     autostart: bool,
 ) -> Result<(), String> {
-    let cur_auto = backend.sys_flags.lock().unwrap().autostart_enabled;
-    if !crate::edition::DEV && autostart != cur_auto {
+    let flags = backend.sys_flags.lock().unwrap().clone();
+    if !crate::edition::DEV
+        && (autostart != flags.autostart_enabled || (autostart && flags.autostart_path_mismatch))
+    {
         set_user_autostart(autostart).map_err(|e| format!("{}", e))?;
         backend.refresh_system_flags();
     }

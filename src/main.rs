@@ -13,6 +13,7 @@ mod webview_recovery;
 mod desktop_components;
 mod edition;
 mod icon;
+mod install;
 mod launcher;
 #[cfg(windows)]
 mod sharing;
@@ -195,6 +196,9 @@ fn main() {
         std::process::exit(cli::run_pair_cli(&pair_arg));
     }
 
+    if !edition::DEV && install::maybe_bootstrap_to_canonical_exe(&args) {
+        return;
+    }
     let start_minimized = args.iter().any(|a| a == "--minimized");
     let cfg = load_config();
     #[cfg(all(windows, feature = "dev-instance"))]
@@ -273,6 +277,16 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 let back_read = flag_back.clone();
                 let _ = tokio::task::spawn_blocking(move || {
+                    #[cfg(windows)]
+                    if let Ok(exe) = std::env::current_exe() {
+                        if !edition::DEV && install::is_installed_mode(&exe) {
+                            platform::sync_user_autostart_if_mismatched();
+                            updater::cleanup_update_backup(&exe);
+                            *back_read.last_update_error.lock().unwrap() =
+                                updater::consume_last_update_error();
+                            let _ = install::ensure_start_menu_shortcut(&exe, false);
+                        }
+                    }
                     back_read.refresh_system_flags();
                 })
                 .await;
@@ -423,6 +437,8 @@ fn main() {
             commands::parse_rustdesk_config,
             commands::import_local_rustdesk,
             commands::save_server_settings,
+            commands::sync_autostart_path,
+            commands::open_install_dir,
             commands::update_general_settings,
             commands::set_default_rdp_client,
             commands::set_rdp_keep_animations,

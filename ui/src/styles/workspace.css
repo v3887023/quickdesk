@@ -125,6 +125,14 @@
   border-bottom: none;
 }
 
+.setting-path {
+  margin-top: 3px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .settings-layout {
   display: grid;
   grid-template-columns: 184px 1fr;

@@ -3,8 +3,8 @@
 use crate::config::{decode_key_32, get_computer_name, AppConfig};
 use crate::launcher::{stop_all_tunnels, TunnelMap};
 use crate::platform::{
-    is_host_service_installed, is_rdp_60fps_enabled, is_rdp_disconnect_guard_enabled,
-    is_rdp_gpu_enabled, is_user_autostart_enabled,
+    get_user_autostart_info, is_host_service_installed, is_rdp_60fps_enabled,
+    is_rdp_disconnect_guard_enabled, is_rdp_gpu_enabled,
 };
 use crate::protocol::host::{make_host_runtime_state, HostRuntimeState, HostSessionInfo};
 use crate::updater::{current_version, UpdateInfo};
@@ -41,7 +41,11 @@ pub struct AppSnapshot {
     pub host_logs: Vec<String>,
     pub active_host_sessions: Vec<HostSessionInfo>,
     pub active_pair_code: Option<PairCodeInfo>,
+    pub current_exe_path: String,
+    pub last_update_error: Option<String>,
     pub autostart_enabled: bool,
+    pub autostart_path: String,
+    pub autostart_path_mismatch: bool,
     pub host_service_installed: bool,
     pub rdp_gpu_enabled: bool,
     pub rdp_60fps_enabled: bool,
@@ -61,6 +65,8 @@ pub struct RefreshResult {
 #[derive(Debug, Clone, Default)]
 pub struct SystemFlags {
     pub autostart_enabled: bool,
+    pub autostart_path: String,
+    pub autostart_path_mismatch: bool,
     pub host_service_installed: bool,
     pub rdp_gpu_enabled: bool,
     pub rdp_60fps_enabled: bool,
@@ -95,6 +101,8 @@ pub struct AppBackend {
     pub latest_update: Mutex<Option<UpdateInfo>>,
     pub update_checking: AtomicBool,
     pub update_installing: AtomicBool,
+    pub last_update_error: Mutex<Option<String>>,
+    current_exe_path: String,
     pub sys_flags: Mutex<SystemFlags>,
 }
 
@@ -143,6 +151,10 @@ impl AppBackend {
             latest_update: Mutex::new(None),
             update_checking: AtomicBool::new(false),
             update_installing: AtomicBool::new(false),
+            last_update_error: Mutex::new(None),
+            current_exe_path: std::env::current_exe()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             sys_flags: Mutex::new(SystemFlags::default()),
         }
     }
@@ -151,8 +163,11 @@ impl AppBackend {
         if crate::edition::DEV {
             return;
         }
+        let (autostart_enabled, autostart_path, matches) = get_user_autostart_info();
         let next = SystemFlags {
-            autostart_enabled: is_user_autostart_enabled(),
+            autostart_enabled,
+            autostart_path,
+            autostart_path_mismatch: autostart_enabled && !matches,
             host_service_installed: is_host_service_installed(),
             rdp_gpu_enabled: is_rdp_gpu_enabled(),
             rdp_60fps_enabled: is_rdp_60fps_enabled(),
@@ -197,6 +212,10 @@ impl AppBackend {
             active_host_sessions: self.active_host_sessions.lock().unwrap().clone(),
             active_pair_code,
             autostart_enabled: flags.autostart_enabled,
+            current_exe_path: self.current_exe_path.clone(),
+            autostart_path: flags.autostart_path,
+            autostart_path_mismatch: flags.autostart_path_mismatch,
+            last_update_error: self.last_update_error.lock().unwrap().clone(),
             host_service_installed: flags.host_service_installed,
             rdp_gpu_enabled: flags.rdp_gpu_enabled,
             rdp_60fps_enabled: flags.rdp_60fps_enabled,

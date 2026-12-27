@@ -82,6 +82,14 @@ export function App() {
     };
   }, [pushToast]);
 
+  const updateErrorShown = useRef(false);
+  useEffect(() => {
+    if (snap?.last_update_error && !updateErrorShown.current) {
+      updateErrorShown.current = true;
+      pushToast("error", "上次更新失败，请在设置的常规页查看原因");
+    }
+  }, [snap?.last_update_error, pushToast]);
+
   useEffect(() => {
     const mode = snap?.config.theme;
     const apply = () => {

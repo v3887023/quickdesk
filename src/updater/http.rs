@@ -7,7 +7,8 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Networking::WinInet::{
     HttpQueryInfoW, InternetCloseHandle, InternetOpenUrlW, InternetOpenW, InternetReadFile,
     InternetSetOptionW, HTTP_QUERY_CONTENT_LENGTH, HTTP_QUERY_FLAG_NUMBER,
-    HTTP_QUERY_FLAG_NUMBER64, HTTP_QUERY_STATUS_CODE, INTERNET_FLAG_RELOAD, INTERNET_FLAG_SECURE,
+    HTTP_QUERY_FLAG_NUMBER64, HTTP_QUERY_STATUS_CODE, INTERNET_FLAG_NO_CACHE_WRITE,
+    INTERNET_FLAG_PRAGMA_NOCACHE, INTERNET_FLAG_RELOAD, INTERNET_FLAG_SECURE,
     INTERNET_OPEN_TYPE_DIRECT, INTERNET_OPEN_TYPE_PRECONFIG, INTERNET_OPTION_CONNECT_TIMEOUT,
     INTERNET_OPTION_RECEIVE_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT,
 };
@@ -83,7 +84,10 @@ pub(super) fn open_https_url(
         Some(h) => (h.as_ptr(), (h.len().saturating_sub(1)) as u32),
         None => (std::ptr::null(), 0),
     };
-    let flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE;
+    let flags = INTERNET_FLAG_RELOAD
+        | INTERNET_FLAG_SECURE
+        | INTERNET_FLAG_NO_CACHE_WRITE
+        | INTERNET_FLAG_PRAGMA_NOCACHE;
     let h_req = unsafe {
         InternetOpenUrlW(
             session.0,

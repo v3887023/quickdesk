@@ -87,6 +87,8 @@ export const api = {
     invoke<void>("set_rdp_keep_animations", { enabled }),
   setWorkspaceShortcuts: (raw: string) =>
     invoke<void>("set_workspace_shortcuts", { raw }),
+  syncAutostartPath: () => invoke<void>("sync_autostart_path"),
+  openInstallDir: () => invoke<void>("open_install_dir"),
   addGroup: (name: string) => invoke<void>("add_group", { name }),
   renameGroup: (oldName: string, newName: string) =>
     invoke<void>("rename_group", { oldName, newName }),
