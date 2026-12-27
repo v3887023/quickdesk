@@ -120,16 +120,18 @@ pub fn build_init_script(snap: &AppSnapshot) -> String {
 }
 
 pub fn reveal_main_window_if_wanted(app: &AppHandle, backend: &AppBackend) {
+    let Some(w) = app.get_webview_window("main") else {
+        // A delayed ready notification can arrive between destroying and recreating the window.
+        return;
+    };
     if !backend.want_main_visible.swap(false, Ordering::SeqCst) {
         return;
     }
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-        if backend.pending_maximize.swap(false, Ordering::SeqCst) {
-            let _ = w.maximize();
-        }
+    let _ = w.unminimize();
+    let _ = w.show();
+    let _ = w.set_focus();
+    if backend.pending_maximize.swap(false, Ordering::SeqCst) {
+        let _ = w.maximize();
     }
 }
 
