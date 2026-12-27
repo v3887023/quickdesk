@@ -9,12 +9,18 @@ using RDPCOMAPILib;
 static class Share {
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
     [STAThread] static void Main(string[] args) {
-        Console.SetIn(new System.IO.StreamReader(Console.OpenStandardInput(), Utf8));
-        Console.SetOut(new System.IO.StreamWriter(Console.OpenStandardOutput(), Utf8) { AutoFlush = true });
         Application.EnableVisualStyles();
-
         Application.SetCompatibleTextRenderingDefault(false);
         try {
+            if (args.Length == 2 && args[0] == "session") {
+                using (var channel = new SessionChannel(args[1])) {
+                    try { Host(channel); }
+                    catch (Exception) { Console.WriteLine("ERROR"); }
+                }
+                return;
+            }
+            Console.SetIn(new System.IO.StreamReader(Console.OpenStandardInput(), Utf8));
+            Console.SetOut(new System.IO.StreamWriter(Console.OpenStandardOutput(), Utf8) { AutoFlush = true });
             WatchParent();
             if (args.Length == 1 && args[0] == "host") Host();
             else if (args.Length == 1 && args[0] == "view") View();
@@ -54,11 +60,13 @@ static class Share {
             }
         }
     }
-    static void Host() {
+    static void Host(SessionChannel channel = null) {
         string client = Console.ReadLine();
         if (!Environment.UserInteractive || !SystemInformation.TerminalServerSession) {
             Console.WriteLine("INACTIVE"); return;
         }
+        if (client == null) return;
+        if (channel != null) channel.WatchAgent();
         if (!Ask(client)) { Console.WriteLine("DENIED"); return; }
         var session = new RDPSession();
         var bar = new Form { Text = "QuickDesk · 正在共享桌面", TopMost = true,
@@ -86,7 +94,9 @@ static class Share {
             var address = (XmlElement)Parse(ticket).SelectSingleNode("/E/C/T/L[not(contains(@N, ':'))]");
             if (address == null) { Console.WriteLine("NOIP"); return; }
             int port = UInt16.Parse(address.GetAttribute("P"));
-            Console.WriteLine(address.GetAttribute("N") + ":" + port + " " + password + " " + Convert.ToBase64String(Utf8.GetBytes(ticket)));
+            string invitation = password + " " + Convert.ToBase64String(Utf8.GetBytes(ticket));
+            if (channel == null) Console.WriteLine(address.GetAttribute("N") + ":" + port + " " + invitation);
+            else channel.Open(System.Net.IPAddress.Parse(address.GetAttribute("N")), port, invitation);
             Application.Run(bar);
         } finally { session.Close(); }
     }

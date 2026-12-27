@@ -14,11 +14,22 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{net::SocketAddrV4, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
+    net::TcpListener,
     process::{Child, ChildStdout, Command},
     sync::Semaphore,
     time::timeout,
 };
+
+mod background;
+
+trait Transport: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Transport for T {}
+
+struct Offer {
+    child: Option<Child>,
+    transport: Box<dyn Transport>,
+    ticket: String,
+}
 
 static DESKTOP: Semaphore = Semaphore::const_new(1);
 
@@ -65,17 +76,24 @@ fn ticket_parts(line: &str) -> Result<(&str, &str)> {
     Ok((password, xml))
 }
 
-async fn offer(label: &str) -> Result<(Child, TcpStream, String)> {
-    let label: String = label.chars().filter(|c| !c.is_control()).take(24).collect();
-    let (child, mut output) = start("host", &label).await?;
-    let mut line = String::new();
-    output.read_line(&mut line).await?;
+fn check_response(line: &str) -> Result<()> {
     match line.trim() {
-        "INACTIVE" => bail!("请在已登录的远程桌面内运行 QuickDesk 被控端"),
+        "INACTIVE" => bail!("没有活动的远程桌面，请先登录"),
         "DENIED" => bail!("对方拒绝或未及时确认"),
         "NOIP" => bail!("当前桌面没有可用的 IPv4 地址"),
         _ => (),
     }
+    Ok(())
+}
+async fn offer(label: &str) -> Result<Offer> {
+    let label: String = label.chars().filter(|c| !c.is_control()).take(24).collect();
+    if background::in_service_session()? {
+        return background::offer(&label).await;
+    }
+    let (child, mut output) = start("host", &label).await?;
+    let mut line = String::new();
+    output.read_line(&mut line).await?;
+    check_response(&line)?;
     let (address, ticket) = line
         .trim()
         .split_once(' ')
@@ -93,7 +111,11 @@ async fn offer(label: &str) -> Result<(Child, TcpStream, String)> {
         .connect(address.into())
         .await
         .context("无法连接 Windows 共享桌面")?;
-    Ok((child, tcp, ticket.to_owned()))
+    Ok(Offer {
+        child: Some(child),
+        transport: Box::new(tcp),
+        ticket: ticket.to_owned(),
+    })
 }
 
 struct Presence<'a>(&'a HostCallbacks, u64);
@@ -122,7 +144,14 @@ pub async fn host(
         _ = stream.recv_proto::<Invitation>(Duration::from_secs(44)) => return Ok(()),
         result = prepare => result
     };
-    let (_permit, (mut child, mut tcp, ticket)) = match result {
+    let (
+        _permit,
+        Offer {
+            mut child,
+            transport: mut tcp,
+            ticket,
+        },
+    ) = match result {
         Ok(v) => v,
         Err(e) => {
             return stream
@@ -158,7 +187,12 @@ pub async fn host(
             // The native sharing control can reset the socket when its window closes.
             if let Err(e) = result { span.io("share_transport_closed", &e); }
         },
-        result = child.wait() => { result?; },
+        result = async {
+            match child.as_mut() {
+                Some(child) => child.wait().await,
+                None => std::future::pending().await,
+            }
+        } => { result?; },
     }
     span.mark("share_closed");
     Ok(())

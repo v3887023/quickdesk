@@ -24,12 +24,30 @@ pub fn executable(component: Component) -> Result<PathBuf> {
             Component::Share => include_bytes!(env!("QUICKDESK_PACKAGED_SHARE")),
             Component::QuickView => include_bytes!(env!("QUICKDESK_PACKAGED_QUICKVIEW")),
         };
-        embedded::materialize(relative, bytes)
+        embedded::materialize("LOCALAPPDATA", relative, bytes)
     }
     #[cfg(not(all(windows, feature = "desktop-release", not(feature = "dev-instance"))))]
     {
         Ok(std::env::current_exe()?.with_file_name("").join(relative))
     }
+}
+
+#[cfg(all(windows, feature = "desktop-release", not(feature = "dev-instance")))]
+pub fn session_helper() -> Result<PathBuf> {
+    // SYSTEM's profile is not readable by a standard interactive user.
+    embedded::materialize(
+        "ProgramFiles",
+        "QuickDeskShare.exe",
+        include_bytes!(env!("QUICKDESK_PACKAGED_SHARE")),
+    )
+}
+
+#[cfg(all(
+    windows,
+    any(not(feature = "desktop-release"), feature = "dev-instance")
+))]
+pub fn session_helper() -> Result<PathBuf> {
+    executable(Component::Share)
 }
 
 #[cfg(all(windows, feature = "desktop-release", not(feature = "dev-instance")))]
@@ -40,10 +58,10 @@ mod embedded {
 
     static EXTRACT: Mutex<()> = Mutex::new(());
 
-    pub fn materialize(relative: &str, bytes: &[u8]) -> Result<PathBuf> {
+    pub fn materialize(root: &str, relative: &str, bytes: &[u8]) -> Result<PathBuf> {
         let _guard = EXTRACT.lock().expect("desktop component extraction lock");
         let digest = Sha256::digest(bytes);
-        let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("找不到组件目录")?)
+        let base = PathBuf::from(std::env::var_os(root).context("找不到组件目录")?)
             .join("QuickDesk")
             .join("components")
             .join(format!("{digest:x}"));
