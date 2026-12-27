@@ -158,7 +158,7 @@ export function RdpLoginModal({ device, onClose, takeover }: Props) {
               placeholder={usingSaved ? "••••••••" : "输入远程登录密码"} />
           </label>}
           {supportsRememberRdp && (!takeover || !matchingSaved) && <div className="setting-row">
-            <label>
+            <label className="rdp-remember">
               <input type="checkbox" checked={usingSaved || remember} disabled={busy || usingSaved}
                 onChange={e => setRemember(e.target.checked)} /> {usingSaved ? "已记住密码" : matchingSaved ? "记住新密码" : "记住密码"}
             </label>
