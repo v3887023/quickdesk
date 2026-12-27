@@ -42,32 +42,15 @@ static class Share {
         using (var reader = XmlReader.Create(new System.IO.StringReader(xml), opts)) doc.Load(reader);
         return doc;
     }
-    static bool Ask(string client) {
-        using (var form = new Form { Text = "QuickDesk · 加入现有会话", TopMost = true,
-            StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false, MinimizeBox = false, ClientSize = new Size(440,174),
-            Font = new Font("Microsoft YaHei UI",10) }) {
-            var allow = new Button { Text = "允许控制", DialogResult = DialogResult.Yes, Bounds = new Rectangle(206,120,100,36) };
-            var deny = new Button { Text = "拒绝", DialogResult = DialogResult.No, Bounds = new Rectangle(318,120,100,36) };
-            form.Controls.Add(new Label { Text = "已配对设备「" + client + "」请求加入当前桌面。", UseMnemonic=false, Bounds = new Rectangle(22,20,396,46) });
-            form.Controls.Add(new Label { Text = "允许后，对方可查看桌面、操作键鼠，双向复制文本、图片和文件。", Bounds = new Rectangle(22,70,396,42) });
-            form.Controls.Add(deny); form.Controls.Add(allow);
-            form.CancelButton = deny; form.AcceptButton = deny;
-            using (var timer = new Timer { Interval = 30000 }) {
-                timer.Tick += delegate { form.Close(); };
-                timer.Start();
-                return form.ShowDialog() == DialogResult.Yes;
-            }
-        }
-    }
     static void Host(SessionChannel channel = null) {
         string client = Console.ReadLine();
+        string theme = Console.ReadLine();
         if (!Environment.UserInteractive || !SystemInformation.TerminalServerSession) {
             Console.WriteLine("INACTIVE"); return;
         }
         if (client == null) return;
         if (channel != null) channel.WatchAgent();
-        if (!Ask(client)) { Console.WriteLine("DENIED"); return; }
+        if (!ConsentDialog.Ask(client, theme)) { Console.WriteLine("DENIED"); return; }
         var session = new RDPSession();
         var bar = new Form { Text = "QuickDesk · 正在共享桌面", TopMost = true,
             FormBorderStyle = FormBorderStyle.FixedToolWindow, StartPosition = FormStartPosition.Manual,

@@ -12,5 +12,17 @@ if ($UseWindowsSdk -or !(Test-Path -LiteralPath $typeLib)) {
 }
 & "$tools/TlbImp.exe" $typeLib "/out:$interop" /silent
 if($LASTEXITCODE){throw '无法导入 Windows 桌面共享接口'}
-& "$env:SystemRoot/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/link:$interop" "/out:$dir\QuickDeskShare.exe" "$PSScriptRoot\Share.cs" "$PSScriptRoot\SharedInput.cs" "$PSScriptRoot\ClipboardPayload.cs" "$PSScriptRoot\ClipboardTransfer.cs" "$PSScriptRoot\ViewerKeys.cs" "$PSScriptRoot\SessionChannel.cs"
+$framework = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319'
+$wpf = Join-Path $framework 'WPF'
+$arguments = @(
+    '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001'
+    "/link:$interop", "/out:$dir\QuickDeskShare.exe"
+    "/reference:$framework\System.Xaml.dll", "/reference:$wpf\WindowsBase.dll"
+    "/reference:$wpf\PresentationCore.dll", "/reference:$wpf\PresentationFramework.dll"
+    "/resource:$PSScriptRoot\ConsentDialog.xaml,ConsentDialog.xaml"
+    "$PSScriptRoot\ConsentDialog.cs", "$PSScriptRoot\Share.cs", "$PSScriptRoot\SharedInput.cs"
+    "$PSScriptRoot\ClipboardPayload.cs", "$PSScriptRoot\ClipboardTransfer.cs"
+    "$PSScriptRoot\ViewerKeys.cs", "$PSScriptRoot\SessionChannel.cs"
+)
+& "$framework/csc.exe" @arguments
 if($LASTEXITCODE){throw '无法编译桌面共享组件'}

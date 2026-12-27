@@ -165,7 +165,7 @@ fn launch(id: u32, name: &str) -> Result<(OwnedHandle, u32)> {
     }
 }
 
-pub async fn offer(label: &str) -> Result<super::Offer> {
+pub async fn offer(request: &str) -> Result<super::Offer> {
     let id = active_desktop()?;
     let name = format!("QuickDesk-{}", uuid::Uuid::new_v4());
     let mut pipe = channel(&name)?;
@@ -184,7 +184,7 @@ pub async fn offer(label: &str) -> Result<super::Offer> {
         client == pid && active_desktop()? == id,
         "活动桌面已改变，请重试"
     );
-    pipe.write_all(format!("{label}\n").as_bytes()).await?;
+    pipe.write_all(format!("{request}\n").as_bytes()).await?;
     let mut transport = BufReader::new(pipe);
     let mut line = String::new();
     (&mut transport).take(50000).read_line(&mut line).await?;

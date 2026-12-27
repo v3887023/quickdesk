@@ -90,10 +90,19 @@ fn check_response(line: &str) -> Result<()> {
 }
 async fn offer(label: &str) -> Result<Offer> {
     let label: String = label.chars().filter(|c| !c.is_control()).take(24).collect();
+    let theme = std::fs::read(crate::config::config_file_path())
+        .ok()
+        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+        .map_or("system", |config| match config["theme"].as_str() {
+            Some("dark") => "dark",
+            Some("light") => "light",
+            _ => "system",
+        });
+    let request = format!("{label}\n{theme}");
     if background::in_service_session()? {
-        return background::offer(&label).await;
+        return background::offer(&request).await;
     }
-    let (child, mut output) = start("host", &label).await?;
+    let (child, mut output) = start("host", &request).await?;
     let mut line = String::new();
     output.read_line(&mut line).await?;
     check_response(&line)?;
