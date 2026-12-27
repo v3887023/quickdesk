@@ -21,6 +21,7 @@ use tokio::{
 };
 
 mod background;
+pub(crate) mod takeover;
 
 trait Transport: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Transport for T {}
@@ -39,6 +40,8 @@ struct Invitation {
     ticket: String,
     #[prost(string, tag = "2")]
     error: String,
+    #[prost(string, tag = "3")]
+    nonce: String,
 }
 
 async fn start(role: &str, input: &str) -> Result<(Child, BufReader<ChildStdout>)> {
@@ -130,6 +133,7 @@ pub async fn host(
     label: String,
     callbacks: &HostCallbacks,
     span: &Span,
+    client: &[u8],
 ) -> Result<()> {
     let prepare = async {
         let permit = DESKTOP
@@ -158,12 +162,15 @@ pub async fn host(
                 .send_proto(&Invitation {
                     ticket: String::new(),
                     error: e.to_string(),
+                    nonce: String::new(),
                 })
                 .await
         }
     };
+    let watch = takeover::Watch::begin(client);
     stream
         .send_proto(&Invitation {
+            nonce: watch.as_ref().map(|w| w.nonce.clone()).unwrap_or_default(),
             ticket,
             error: String::new(),
         })
@@ -195,10 +202,22 @@ pub async fn host(
         } => { result?; },
     }
     span.mark("share_closed");
+    drop(raw);
+    drop(tcp);
+    drop(child);
+    drop(guard);
+    if let Some(watch) = watch {
+        watch.finish(span).await;
+    }
     Ok(())
 }
 
-pub async fn join(cfg: &AppConfig, d: &DeviceConfig, notify: &Notify, span: &Span) -> Result<()> {
+pub async fn join(
+    cfg: &AppConfig,
+    d: &DeviceConfig,
+    notify: &Notify,
+    span: &Span,
+) -> Result<String> {
     let auth = PeerAuth::TrustedKey {
         client_sk: decode_key_32(&cfg.client_sk_b64)?,
         client_name: cfg.client_name.clone(),
@@ -258,7 +277,7 @@ pub async fn join(cfg: &AppConfig, d: &DeviceConfig, notify: &Notify, span: &Spa
         _ = transfer => (),
         _ = child.wait()=>(),
     }
-    Ok(())
+    Ok(invitation.nonce)
 }
 
 #[cfg(test)]

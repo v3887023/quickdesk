@@ -14,8 +14,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Serialize)]
 pub(crate) struct Account {
-    pub(super) username: String,
-    pub(super) domain: String,
+    pub(crate) username: String,
+    pub(crate) domain: String,
 }
 
 #[derive(Deserialize)]

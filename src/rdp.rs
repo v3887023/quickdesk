@@ -86,6 +86,13 @@ pub fn normalize(device: &mut DeviceConfig) -> Result<()> {
 }
 
 impl Login {
+    #[cfg(windows)]
+    pub(crate) fn matches_desktop(&self, user: &str, domain: &str) -> bool {
+        self.client == Client::QuickRdp
+            && self.username.eq_ignore_ascii_case(user)
+            && self.domain.eq_ignore_ascii_case(domain)
+    }
+
     fn resolve(device: &DeviceConfig, once: Option<Self>) -> Result<Self> {
         let mut login = once.unwrap_or_else(|| Self {
             client: device.rdp_client,
@@ -108,7 +115,9 @@ impl Login {
                 let saved = credentials::read(device)
                     .ok()
                     .flatten()
-                    .filter(|saved| saved.username == login.username && saved.domain == login.domain)
+                    .filter(|saved| {
+                        saved.username == login.username && saved.domain == login.domain
+                    })
                     .context("保存的登录信息不可用，请重新输入密码")?;
                 use zeroize::Zeroize;
                 login.password.zeroize();

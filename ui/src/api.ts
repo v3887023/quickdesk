@@ -28,6 +28,7 @@ export const api = {
   refreshOnline: () => invoke<RefreshResult>("refresh_online"),
   connectDevice: (devId: string, rdp?: RdpLaunch) =>
     invoke<void>("connect_device", rdp ? { devId, rdp } : { devId }),
+  answerTakeover: (id: string, rdp?: RdpLaunch) => invoke<void>("answer_takeover", { id, rdp }),
   joinSession: (devId: string) => invoke<void>("connect_device", { devId, join: true }),
   savedRdpAccount: (devId: string) =>
     invoke<SavedRdpAccount | null>("saved_rdp_account", { devId }),

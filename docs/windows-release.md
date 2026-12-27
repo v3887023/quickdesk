@@ -17,6 +17,14 @@ QuickRDP 工作区支持双屏标签、拆窗、会话内改屏和网络中断�
 
 相关入口为 ui/src/components/DevicesView.tsx、src/commands/connections.rs、src/rdp/session.rs、src/sharing.rs、src/sharing/background.rs、src/protocol/host.rs、windows/sharing/Share.cs 和 windows/sharing/SessionChannel.cs。回归时用两个配对身份连接同一设备，核对同一被控 PID 的两条公网中继，验证拒绝、同意、双向输入、退出、再加入和主动结束。每次确认初始 RDP 连接建立时间保持不变。
 
+## 原主控断开后接管桌面
+
+被控端和加入者都需使用支持接管的版本。原主控断开 RDP 后，加入者有 60 秒决定是否接管。点击「接管桌面」后，QuickRDP 经公网中继重新登录同一 Windows 账号。第二台主控已保存匹配密码时只需确认，否则需在弹窗输入密码。共享授权不能代替 Windows 登录凭据。当前接管入口支持已配对的 Windows RDP 设备，使用标准 3389 端口。
+
+被控端只为刚结束的共享保留短时核对信息。请求绑定原加入者公钥、随机标识、Windows 会话 ID、账号、登录和断开时间。发出提示前、确认后各核对一次。主动结束共享但 RDP 仍在运行时不提示。会话已恢复、注销或请求失效时不继续接管。核对失败时仍可从设备列表按常规方式登录。
+
+协议和 Windows 会话查询在 src/sharing/takeover.rs，弹窗状态和单次回复在 src/commands/takeover.rs，登录入口在 ui/src/components/modals/RdpLoginModal.tsx。原用户同意共享后才会产生本次共享的核对标识，旧版没有标识时保持原来的退出行为。
+
 ## 构建
 
 在 Windows 安装 Rust MSVC、Visual Studio C++ 桌面工具、Windows SDK、.NET Framework 4.8 SDK 工具（TlbImp.exe）、WebView2、Node、pnpm 和 PowerShell 7。依次执行：
@@ -52,3 +60,11 @@ QuickRDP 登录窗口可选择「记住密码」。首次登录成功后，密�
 三台专用 Win11 VM 使用同一候选包。被控机按现有安装脚本注册开机任务后重启，系统启动约 4 秒后 quickdesk.exe --agent 自动运行于 Session 0。无人登录时申请加入，返回需要先登录的提示。第一台主控通过普通 QuickRDP 登录后，第二台从设备菜单申请加入。被控机未手动运行 QuickDesk 主界面，授权窗口由登录用户的 QuickDeskShare.exe 在 Session 2 显示。
 
 被控机拦截了两台主控局域网 IPv4 地址的直连。核对三份配置的目标 ID 相同，同一后台进程同时连接两条公网 TCP 21117。两台主控轮流操作鼠标和键盘，看到相同的 `123-BOOT-456-OK`。第二台退出、再次申请被拒绝、主动取消、再次申请获准、第一台结束共享均通过。第一条连接的端口和建立时间保持不变，结束共享后第一台继续输入，最终文本为 `123-BOOT-456-OK7-BACK8`。
+
+## 双公网中继接管验收
+
+三台专用 Win11 虚拟机使用相同候选包，两台主控各用独立配对身份。被控机拦截来自两台主控局域网地址的入站连接。同一 Session 0 后台进程持有两条公网中继连接，三份配置的目标设备 ID 相同。
+
+第一台正常断开后，第二台在确认框输入测试账号密码并选择记住密码，接回会话 2，将原输入框的 `123-JOIN` 追加为 `123-JOIN-456`。再次同屏并断开第一台后，第二台单击「接管桌面」，免输密码接回会话 2，继续点击和输入，得到 `123-JOIN-456-B-789`。Windows 会话日志中断开和重连事件均指向会话 2。
+
+第一台单独结束共享时，第二台没有收到接管提示。原主控断开后先自行重连，再点击第二台的旧提示，接管被拒绝，原主控继续在线。测试期间一次初始加入请求中继超时，重试成功。

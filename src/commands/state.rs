@@ -26,6 +26,7 @@ pub struct PairCodeInfo {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppSnapshot {
+    pub takeovers: Vec<super::TakeoverPrompt>,
     pub config: AppConfig,
     pub online: HashMap<String, bool>,
     pub statuses: HashMap<String, String>,
@@ -67,6 +68,7 @@ pub struct SystemFlags {
 }
 
 pub struct AppBackend {
+    pub takeovers: Mutex<Vec<super::Pending>>,
     pub config: Mutex<AppConfig>,
     pub online: Mutex<HashMap<String, bool>>,
     pub statuses: Mutex<HashMap<String, String>>,
@@ -112,6 +114,7 @@ impl AppBackend {
             cfg.host.trusted_clients.clone(),
         )));
         Self {
+            takeovers: Mutex::new(Vec::new()),
             config: Mutex::new(cfg),
             online: Mutex::new(HashMap::new()),
             statuses: Mutex::new(HashMap::new()),
@@ -172,6 +175,13 @@ impl AppBackend {
                 remaining_secs,
             });
         AppSnapshot {
+            takeovers: self
+                .takeovers
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|p| p.prompt.clone())
+                .collect(),
             config: cfg,
             online: self.online.lock().unwrap().clone(),
             statuses: self.statuses.lock().unwrap().clone(),

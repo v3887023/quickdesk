@@ -173,6 +173,8 @@ export function App() {
     );
   }
 
+  const takeover = snap.takeovers?.[0];
+  const sharedDevice = takeover && snap.config.devices.find(d => d.id === takeover.device);
   const win = getCurrentWindow();
   const groupCountsMap = new Map<string, number>();
   for (const g of snap.config.groups ?? []) {
@@ -369,7 +371,11 @@ export function App() {
         </div>
       </footer>
 
-      {login && (
+      {takeover && sharedDevice && (
+        <RdpLoginModal key={takeover.id} device={sharedDevice} takeover={takeover}
+          onClose={() => { void api.answerTakeover(takeover.id).catch(() => {}); }} />
+      )}
+      {login && !takeover && (
         <RdpLoginModal key={login.id} device={login} onClose={() => setLogin(null)} />
       )}
       {deviceModal.open && (

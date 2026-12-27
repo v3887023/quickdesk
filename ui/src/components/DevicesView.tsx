@@ -400,7 +400,7 @@ export function DevicesView({
           ) : isConnecting ? (
             <span className="pill pill-amber">
               <span className="pill-dot" />
-              {statusMsg?.startsWith("正在重连 ") || statusMsg?.startsWith("等待对方") ? statusMsg : "连接中"}
+              {statusMsg?.startsWith("正在重连 ") || statusMsg?.startsWith("等待对方") || statusMsg === "正在核对原会话" || statusMsg === "正在接管桌面" ? statusMsg : "连接中"}
             </span>
           ) : lan ? (
             <span className="pill pill-indigo" title="直接连接局域网地址，不查询中继在线状态">LAN 直连</span>

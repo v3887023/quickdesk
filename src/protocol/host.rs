@@ -583,14 +583,17 @@ async fn handle_incoming_relay(
 
     span.mark("authenticated");
     #[cfg(windows)]
-    if pf.host == SHARE_HOST && pf.port == 0 {
+    if pf.host == SHARE_HOST && matches!(pf.port,0|1) {
         if !allowed_ports.is_empty() && !allowed_ports.contains(&3389) {
             return send_login_error(&mut stream, "被控端未允许 RDP").await;
         }
         send_peer_info(&mut stream, &hostname).await?;
+        if pf.port == 1 {
+            return crate::sharing::takeover::reply(stream, &login.hwid).await;
+        }
         return tokio::select! {
             _ = cancel.cancelled() => Ok(()),
-            result = crate::sharing::host(stream, client_label, callbacks, span) => result,
+            result = crate::sharing::host(stream, client_label, callbacks, span, &login.hwid) => result,
         };
     }
     let target_host = if pf.host.trim().is_empty() || pf.host == "localhost" {

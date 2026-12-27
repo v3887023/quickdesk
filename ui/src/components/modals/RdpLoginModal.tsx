@@ -2,18 +2,19 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, KeyRound, Monitor, ShieldAlert, X } from "lucide-react";
 import { api, isDevInstance, maskId, presetLabel, supportsRememberRdp } from "../../api";
 import { isDual, isLan } from "../../rdp";
-import type { DeviceConfig, SavedRdpAccount } from "../../types";
+import type { DeviceConfig, SavedRdpAccount, TakeoverPrompt } from "../../types";
 
 interface Props {
   device: DeviceConfig;
+  takeover?: TakeoverPrompt;
   onClose: () => void;
 }
 
-export function RdpLoginModal({ device, onClose }: Props) {
+export function RdpLoginModal({ device, onClose, takeover }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const password = useRef<HTMLInputElement>(null);
-  const [username, setUsername] = useState(device.rdp_username ?? "");
-  const [domain, setDomain] = useState(device.rdp_domain ?? "");
+  const [username, setUsername] = useState(takeover?.username ?? device.rdp_username ?? "");
+  const [domain, setDomain] = useState(takeover?.domain ?? device.rdp_domain ?? "");
   const [clipboard, setClipboard] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -28,7 +29,8 @@ export function RdpLoginModal({ device, onClose }: Props) {
   useEffect(() => {
     const panel = dialog.current!;
     panel.showModal();
-    panel.querySelector<HTMLInputElement>(device.rdp_username ? "#rdp-secret" : "#rdp-user")?.focus();
+    if (takeover) panel.querySelector<HTMLButtonElement>(".modal-foot .btn:not(.btn-primary)")?.focus();
+    else panel.querySelector<HTMLInputElement>(device.rdp_username ? "#rdp-secret" : "#rdp-user")?.focus();
     const clear = () => {
       if (document.hidden && password.current) password.current.value = "";
     };
@@ -37,7 +39,7 @@ export function RdpLoginModal({ device, onClose }: Props) {
       document.removeEventListener("visibilitychange", clear);
       panel.close();
     };
-  }, [device.rdp_username]);
+  }, [device.rdp_username, takeover?.id]);
 
   useEffect(() => {
     if (!supportsRememberRdp) return;
@@ -45,13 +47,13 @@ export function RdpLoginModal({ device, onClose }: Props) {
     api.savedRdpAccount(device.id).then(account => {
       if (disposed || !account) return;
       setSaved(account);
-      if (!changedAccount.current) {
+      if (!takeover && !changedAccount.current) {
         setUsername(account.username);
         setDomain(account.domain);
       }
     }).catch(() => {});
     return () => { disposed = true; };
-  }, [device.id]);
+  }, [device.id, takeover?.id]);
 
   const forget = async () => {
     setBusy(true);
@@ -76,18 +78,19 @@ export function RdpLoginModal({ device, onClose }: Props) {
     setBusy(true);
     setError("");
     try {
-      const request = api.connectDevice(device.id, {
-        client: "quickrdp",
+      const credentials = {
+        client: "quickrdp" as const,
         username: username.trim(),
         domain: domain.trim(),
         password: entered || undefined,
         remember_password: !!entered && remember,
         use_saved_password: useSaved,
         clipboard: isDevInstance && clipboard,
-      });
+      };
+      const request = takeover ? api.answerTakeover(takeover.id, credentials) : api.connectDevice(device.id, credentials);
       if (password.current) password.current.value = "";
       await request;
-      onClose();
+      if (!takeover) onClose();
     } catch {
       // Never echo an IPC exception that might include a serialized argument.
       if (password.current) password.current.value = "";
@@ -106,7 +109,7 @@ export function RdpLoginModal({ device, onClose }: Props) {
     >
       <form autoComplete="off" onSubmit={submit}>
         <div className="modal-head">
-          <span id="rdp-login-title">登录 QuickRDP{isDual(device.rdp_preset) ? " · 双屏标签" : ""}</span>
+          <span id="rdp-login-title">{takeover ? "原主控已断开，是否接管桌面？" : isDual(device.rdp_preset) ? "登录 QuickRDP · 双屏标签" : "登录 QuickRDP"}</span>
           <button type="button" className="icon-mini-btn" aria-label="关闭" disabled={busy} onClick={onClose}>
             <X size={15} />
           </button>
@@ -123,7 +126,13 @@ export function RdpLoginModal({ device, onClose }: Props) {
           {device.os === "linux" && (
             <div className="rdp-tip">如使用 GNOME 桌面共享，请填写远程桌面设置中的专用用户名和密码，域留空。</div>
           )}
-          <div className="field-row">
+          {takeover && (
+            <div className="rdp-tip">
+              将以 <strong>{domain ? domain + "\\" : ""}{username}</strong> 重新登录原来的 Windows 会话。
+              {matchingSaved ? "已保存此账号的密码，确认即可接管。" : "请输入此账号的密码。"}
+            </div>
+          )}
+          {!takeover && <div className="field-row">
             <label className="field">
               <span className="field-label">用户名</span>
               <input id="rdp-user" className="input" required value={username} autoComplete="off"
@@ -134,13 +143,13 @@ export function RdpLoginModal({ device, onClose }: Props) {
               <input className="input" value={domain} autoComplete="off"
                 placeholder="本地账号留空" onChange={e => { changedAccount.current = true; setDomain(e.target.value); }} />
             </label>
-          </div>
-          <label className="field">
+          </div>}
+          {(!takeover || !matchingSaved) && <label className="field">
             <span className="field-label">远程登录密码</span>
             <input id="rdp-secret" ref={password} type="password" className="input" autoComplete="off"
               required={!matchingSaved} placeholder={matchingSaved ? "留空使用已保存的密码" : "输入远程登录密码"} />
-          </label>
-          {supportsRememberRdp && <div className="setting-row">
+          </label>}
+          {supportsRememberRdp && (!takeover || !matchingSaved) && <div className="setting-row">
             <label>
               <input type="checkbox" checked={remember} disabled={busy}
                 onChange={e => setRemember(e.target.checked)} /> 记住密码
@@ -164,7 +173,7 @@ export function RdpLoginModal({ device, onClose }: Props) {
           <span className="rdp-footnote"><KeyRound size={13} />{matchingSaved || remember ? "Windows 凭据管理器" : "仅本次登录"}</span>
           <button type="button" className="btn" onClick={onClose} disabled={busy}>取消</button>
           <button type="submit" className="btn btn-primary" disabled={busy || !username.trim()}>
-            {busy ? "正在连接…" : "连接"} <ArrowRight size={14} />
+            {busy ? "正在连接…" : takeover ? "接管桌面" : "连接"} <ArrowRight size={14} />
           </button>
         </div>
       </form>

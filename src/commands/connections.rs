@@ -208,11 +208,15 @@ pub fn spawn_connect_device(
         },
     );
 
+    let takeover = join.then(|| super::TakeoverUi {
+        app: app.clone(),
+        backend: backend.clone(),
+    });
     let tunnels = backend.tunnels.clone();
     let id = dev.id.clone();
     tauri::async_runtime::spawn(async move {
         if let Some(session) = session {
-            session.run(cfg, dev, rdp, notify, join).await;
+            session.run(cfg, dev, rdp, notify, takeover).await;
         } else if let Err(e) = launch_device(cfg, dev, tunnels, notify.clone()).await {
             notify(id, format!("连接失败: {e:#}"), ConnPhase::Idle, None);
         }

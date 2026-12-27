@@ -36,7 +36,7 @@ impl Session {
         mut d: DeviceConfig,
         once: Option<Login>,
         notify: Notify,
-        join: bool,
+        takeover: Option<crate::commands::TakeoverUi>,
     ) {
         let span = Span::new(if d.mode == "quickview" {
             "quickview"
@@ -49,7 +49,16 @@ impl Session {
             _=self.active.cancel.cancelled()=>{span.mark("cancelled");return},
             result=async {
                 #[cfg(windows)]
-                if join { return crate::sharing::join(&cfg,&d,&notify,&span).await; }
+                if let Some(ui) = takeover {
+                    let nonce=crate::sharing::join(&cfg,&d,&notify,&span).await?;
+                    if nonce.is_empty(){return Ok(());}
+                    notify(d.id.clone(),"正在核对原会话".into(),ConnPhase::Connecting,None);
+                    let Some(login)=crate::sharing::takeover::prompt(&cfg,&d,&span,&nonce,&ui).await? else{return Ok(())};
+                    notify(d.id.clone(),"正在接管桌面".into(),ConnPhase::Connecting,None);
+                    d.force_relay=true;
+                    if d.rdp_preset=="multimon" {d.rdp_preset="1080p_window".into();}
+                    return self.connect(&cfg,&mut d,Some(login),&notify,&span).await;
+                }
                 self.connect(&cfg,&mut d,once,&notify,&span).await
             }=>result,
         };

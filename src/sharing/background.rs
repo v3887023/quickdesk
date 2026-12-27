@@ -58,7 +58,7 @@ fn only_desktop(mut sessions: impl Iterator<Item = u32>) -> Result<u32> {
     Ok(id)
 }
 
-fn active_desktop() -> Result<u32> {
+pub(super) fn active_desktop() -> Result<u32> {
     // WTSActive alone also matches the console. Protocol 2 identifies RDP.
     unsafe {
         let (mut rows, mut count) = (null_mut(), 0);

@@ -397,6 +397,7 @@ fn main() {
             commands::get_state,
             commands::refresh_online,
             commands::connect_device,
+            commands::answer_takeover,
             workspace::focus_remote_tab,
             workspace::show_display_settings,
             #[cfg(all(windows, feature = "tauri-workspace"))]

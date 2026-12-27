@@ -5,6 +5,7 @@ mod devices;
 mod host;
 mod settings;
 mod state;
+mod takeover;
 mod updates;
 mod windows;
 
@@ -13,5 +14,6 @@ pub use devices::*;
 pub use host::*;
 pub use settings::*;
 pub use state::*;
+pub use takeover::*;
 pub use updates::*;
 pub use windows::*;

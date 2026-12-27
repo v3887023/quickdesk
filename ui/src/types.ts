@@ -119,7 +119,10 @@ export interface HostSessionInfo {
   started_ts: number;
 }
 
+export type TakeoverPrompt = SavedRdpAccount & { id: string; device: string };
+
 export interface AppSnapshot {
+  takeovers?: TakeoverPrompt[];
   config: AppConfig;
   online: Record<string, boolean>;
   statuses: Record<string, string>;
