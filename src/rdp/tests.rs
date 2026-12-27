@@ -219,3 +219,23 @@ fn quickview_requires_a_supported_build_and_private_mac_lan() {
     d.os = "windows".into();
     assert!(normalize(&mut d).is_err());
 }
+
+#[cfg(windows)]
+#[test]
+fn saved_credentials_follow_the_same_rdp_target_after_normalization() {
+    let mut device = sample_dev("1080p_window", 1920, 1080, false);
+    device.auth_mode = "lan".into();
+    device.peer_id = "192.168.8.20".into();
+    let before = credentials::endpoint(&device);
+    normalize(&mut device).unwrap();
+    assert_eq!(credentials::endpoint(&device), before);
+    device.name = "Renamed device".into();
+    assert_eq!(credentials::endpoint(&device), before);
+    device.remote_port += 1;
+    assert_ne!(credentials::endpoint(&device), before);
+
+    let mut paired = sample_dev("1080p_window", 1920, 1080, false);
+    let before = credentials::endpoint(&paired);
+    paired.peer_pk_b64 = "different-peer-key".into();
+    assert_ne!(credentials::endpoint(&paired), before);
+}

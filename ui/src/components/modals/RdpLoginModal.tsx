@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, KeyRound, Monitor, ShieldAlert, X } from "lucide-react";
-import { api, isDevInstance, maskId, presetLabel } from "../../api";
+import { api, isDevInstance, maskId, presetLabel, supportsRememberRdp } from "../../api";
 import { isDual, isLan } from "../../rdp";
-import type { DeviceConfig } from "../../types";
+import type { DeviceConfig, SavedRdpAccount } from "../../types";
 
 interface Props {
   device: DeviceConfig;
@@ -16,7 +16,11 @@ export function RdpLoginModal({ device, onClose }: Props) {
   const [domain, setDomain] = useState(device.rdp_domain ?? "");
   const [clipboard, setClipboard] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState("");
+  const [remember, setRemember] = useState(false);
+  const [saved, setSaved] = useState<SavedRdpAccount | null>(null);
+  const changedAccount = useRef(false);
+  const matchingSaved = !!saved && saved.username === username.trim() && saved.domain === domain.trim();
   const target = isLan(device)
     ? device.peer_id + ":" + device.remote_port
     : "设备 " + maskId(device.peer_id) + " · 端口 " + device.remote_port;
@@ -35,27 +39,60 @@ export function RdpLoginModal({ device, onClose }: Props) {
     };
   }, [device.rdp_username]);
 
+  useEffect(() => {
+    if (!supportsRememberRdp) return;
+    let disposed = false;
+    api.savedRdpAccount(device.id).then(account => {
+      if (disposed || !account) return;
+      setSaved(account);
+      if (!changedAccount.current) {
+        setUsername(account.username);
+        setDomain(account.domain);
+      }
+    }).catch(() => {});
+    return () => { disposed = true; };
+  }, [device.id]);
+
+  const forget = async () => {
+    setBusy(true);
+    try {
+      await api.forgetRdpPassword(device.id);
+      setSaved(null);
+      setRemember(false);
+      setError("");
+      if (password.current) password.current.value = "";
+    } catch {
+      setError("无法移除已保存的密码，请重试。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy || !username.trim() || !password.current?.value) return;
+    const entered = password.current?.value ?? "";
+    const useSaved = matchingSaved && !entered;
+    if (busy || !username.trim() || (!entered && !useSaved)) return;
     setBusy(true);
-    setError(false);
+    setError("");
     try {
       const request = api.connectDevice(device.id, {
         client: "quickrdp",
         username: username.trim(),
         domain: domain.trim(),
-        password: password.current.value,
+        password: entered || undefined,
+        remember_password: !!entered && remember,
+        use_saved_password: useSaved,
         clipboard: isDevInstance && clipboard,
       });
-      password.current.value = "";
+      if (password.current) password.current.value = "";
       await request;
       onClose();
     } catch {
       // Never echo an IPC exception that might include a serialized argument.
       if (password.current) password.current.value = "";
       setBusy(false);
-      setError(true);
+      setError("无法发起连接，请检查设备配置后重试。");
       password.current?.focus();
     }
   };
@@ -90,19 +127,28 @@ export function RdpLoginModal({ device, onClose }: Props) {
             <label className="field">
               <span className="field-label">用户名</span>
               <input id="rdp-user" className="input" required value={username} autoComplete="off"
-                placeholder={device.os === "linux" ? "远程桌面用户名" : "远程电脑的登录账号"} onChange={e => setUsername(e.target.value)} />
+                placeholder={device.os === "linux" ? "远程桌面用户名" : "远程电脑的登录账号"} onChange={e => { changedAccount.current = true; setUsername(e.target.value); }} />
             </label>
             <label className="field">
               <span className="field-label">域（可选）</span>
               <input className="input" value={domain} autoComplete="off"
-                placeholder="本地账号留空" onChange={e => setDomain(e.target.value)} />
+                placeholder="本地账号留空" onChange={e => { changedAccount.current = true; setDomain(e.target.value); }} />
             </label>
           </div>
           <label className="field">
             <span className="field-label">远程登录密码</span>
             <input id="rdp-secret" ref={password} type="password" className="input" autoComplete="off"
-              required placeholder="仅用于本次连接，不保存" />
+              required={!matchingSaved} placeholder={matchingSaved ? "留空使用已保存的密码" : "输入远程登录密码"} />
           </label>
+          {supportsRememberRdp && <div className="setting-row">
+            <label>
+              <input type="checkbox" checked={remember} disabled={busy}
+                onChange={e => setRemember(e.target.checked)} /> 记住密码
+            </label>
+            {saved && <button type="button" className="btn btn-sm" disabled={busy} onClick={forget}>
+              忘记已保存的密码
+            </button>}
+          </div>}
           {isDevInstance && <button type="button" role="switch" aria-checked={clipboard}
             className="rdp-share" onClick={() => setClipboard(value => !value)}>
             <span>双向剪贴板<small>仅本次连接 · 前台共享文字、图片和文件</small></span>
@@ -112,10 +158,10 @@ export function RdpLoginModal({ device, onClose }: Props) {
             <ShieldAlert size={15} />
             <span>首次连接请核对远端 RDP 证书指纹。证书变化时 QuickRDP 会停止连接。</span>
           </div>
-          {error && <div role="alert" className="rdp-error">无法发起连接，请检查设备配置后重试。</div>}
+          {error && <div role="alert" className="rdp-error">{error}</div>}
         </div>
         <div className="modal-foot">
-          <span className="rdp-footnote"><KeyRound size={13} />仅本次登录</span>
+          <span className="rdp-footnote"><KeyRound size={13} />{matchingSaved || remember ? "Windows 凭据管理器" : "仅本次登录"}</span>
           <button type="button" className="btn" onClick={onClose} disabled={busy}>取消</button>
           <button type="submit" className="btn btn-primary" disabled={busy || !username.trim()}>
             {busy ? "正在连接…" : "连接"} <ArrowRight size={14} />

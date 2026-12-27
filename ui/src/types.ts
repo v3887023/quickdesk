@@ -25,7 +25,10 @@ export type RdpClient = "mstsc" | "quickrdp";
 // Only the connect_device call can carry an RDP password.
 export type RdpLaunch =
   | { client: "mstsc"; username: ""; domain: "" }
-  | { client: "quickrdp"; username: string; domain: string; password: string; clipboard?: boolean };
+  | { client: "quickrdp"; username: string; domain: string; password?: string; clipboard?: boolean;
+      remember_password?: boolean; use_saved_password?: boolean };
+
+export type SavedRdpAccount = { username: string; domain: string };
 
 export interface DeviceConfig {
   id: string;

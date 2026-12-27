@@ -106,6 +106,7 @@ impl Session {
         let mut route = lan.then(|| "LAN".to_string());
         let mut started = false;
         let mut retrying = false;
+        let mut password_not_saved = false;
         loop {
             tokio::select! {
                 biased;
@@ -117,6 +118,7 @@ impl Session {
                 },
                 Some(progress)=ready.recv()=>match progress{
                     Progress::Ready=>{started=true;retrying=false;},
+                    Progress::PasswordNotSaved=>{started=true;retrying=false;password_not_saved=true;},
                     Progress::Retrying(n,limit)=>{
                         started=false;retrying=true;
                         if !lan{route=None;}
@@ -129,6 +131,9 @@ impl Session {
                 if started {
                     let (label, msg) = match client {
                         Client::Mstsc => ("mstsc", "已启动系统远程桌面"),
+                        Client::QuickRdp if std::mem::take(&mut password_not_saved) => {
+                            ("QuickRDP", "QuickRDP 已登录，但 Windows 未保存密码")
+                        }
                         Client::QuickRdp => ("QuickRDP", "QuickRDP 已登录"),
                     };
                     notify(

@@ -404,6 +404,10 @@ fn main() {
             commands::toggle_device_pin,
             commands::save_device,
             commands::delete_device,
+            #[cfg(windows)]
+            commands::saved_rdp_account,
+            #[cfg(windows)]
+            commands::forget_rdp_password,
             commands::pair_device,
             commands::start_host,
             commands::stop_host,

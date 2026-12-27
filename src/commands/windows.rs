@@ -113,8 +113,9 @@ pub fn build_init_script(snap: &AppSnapshot) -> String {
     };
     let dev = crate::edition::DEV;
     let quickview = crate::edition::QUICKVIEW;
+    let remember_rdp = cfg!(windows);
     format!(
-        "window.__QUICKDESK_DEV__ = {dev};window.__QUICKDESK_QUICKVIEW__ = {quickview};window.__QUICKDESK_INIT__ = {json};(function(){{var t='{theme}';if(document.documentElement)document.documentElement.setAttribute('data-theme',t);document.addEventListener('DOMContentLoaded',function(){{document.documentElement.setAttribute('data-theme',t);}},{{once:true}});}})();"
+        "window.__QUICKDESK_DEV__ = {dev};window.__QUICKDESK_QUICKVIEW__ = {quickview};window.__QUICKDESK_REMEMBER_RDP__ = {remember_rdp};window.__QUICKDESK_INIT__ = {json};(function(){{var t='{theme}';if(document.documentElement)document.documentElement.setAttribute('data-theme',t);document.addEventListener('DOMContentLoaded',function(){{document.documentElement.setAttribute('data-theme',t);}},{{once:true}});}})();"
     )
 }
 

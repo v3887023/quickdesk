@@ -101,6 +101,10 @@ pub fn save_device(
             g.groups.push(device.group.clone());
         }
         if let Some(ex) = g.devices.iter_mut().find(|d| d.id == device.id) {
+            #[cfg(windows)]
+            if ex.mode == "rdp" && crate::rdp::credentials::endpoint(ex) != crate::rdp::credentials::endpoint(&device) {
+                crate::rdp::credentials::forget(&ex.id).map_err(|_| "无法移除旧目标的登录凭据".to_owned())?;
+            }
             *ex = device;
         } else {
             g.devices.push(device);
@@ -117,6 +121,25 @@ pub fn save_device(
     Ok(())
 }
 
+#[cfg(windows)]
+#[tauri::command]
+pub fn saved_rdp_account(
+    backend: State<'_, Arc<AppBackend>>,
+    dev_id: String,
+) -> Result<Option<crate::rdp::credentials::Account>, String> {
+    let config = backend.config.lock().unwrap();
+    let Some(device) = config.devices.iter().find(|d| d.id == dev_id && d.mode == "rdp") else {
+        return Ok(None);
+    };
+    crate::rdp::credentials::account(device).map_err(|_| "无法读取 Windows 凭据".into())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub fn forget_rdp_password(dev_id: String) -> Result<(), String> {
+    crate::rdp::credentials::forget(&dev_id).map_err(|_| "无法删除 Windows 凭据".into())
+}
+
 #[tauri::command]
 pub fn delete_device(
     app: AppHandle,
@@ -126,6 +149,10 @@ pub fn delete_device(
     stop_device_tunnel(&dev_id, &backend.tunnels);
     {
         let mut g = backend.config.lock().unwrap();
+        #[cfg(windows)]
+        if g.devices.iter().any(|d| d.id == dev_id && d.mode == "rdp") {
+            crate::rdp::credentials::forget(&dev_id).map_err(|_| "无法移除设备的登录凭据".to_owned())?;
+        }
         g.devices.retain(|d| d.id != dev_id);
         save_config(&g).map_err(|e| format!("{}", e))?;
     }

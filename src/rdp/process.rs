@@ -142,7 +142,7 @@ pub(super) async fn run(
         let mut lines =
             BufReader::new(child.stdout.take().context("无法读取 QuickRDP 状态")?).lines();
 
-        if !allow {
+        if !allow && !login.remember_password {
             use zeroize::Zeroize;
             login.password.zeroize();
         }
@@ -175,7 +175,19 @@ pub(super) async fn run(
                     span.mark("view_closed");
                     return Ok(());
                 }
-                let _ = progress.send(Progress::Ready);
+                let mut ready = Progress::Ready;
+                if std::mem::take(&mut login.remember_password) {
+                    #[cfg(windows)]
+                    if super::credentials::save(d, &login).is_err() {
+                        span.mark("credential_save_failed");
+                        ready = Progress::PasswordNotSaved;
+                    }
+                    if !allow {
+                        use zeroize::Zeroize;
+                        login.password.zeroize();
+                    }
+                }
+                let _ = progress.send(ready);
                 // stdout 有序给出最后的断线原因。先 wait 会丢掉已到达管道的尾行。
                 super::live::monitor(&mut view, &mut pipe, &mut lines, &mut recovery.layout).await?
             }

@@ -1,4 +1,6 @@
 //! RDP 客户端选择、参数和一次性凭据。隧道配对口令不用于 Windows 登录。
+#[cfg(windows)]
+pub(crate) mod credentials;
 mod live;
 mod process;
 mod recovery;
@@ -34,6 +36,10 @@ pub struct Login {
     domain: String,
     #[serde(default)]
     password: String,
+    #[serde(default)]
+    remember_password: bool,
+    #[serde(default)]
+    use_saved_password: bool,
 }
 
 impl Drop for Login {
@@ -87,6 +93,8 @@ impl Login {
             username: device.rdp_username.clone(),
             domain: device.rdp_domain.clone(),
             password: String::new(),
+            remember_password: false,
+            use_saved_password: false,
         });
         if login.client == Client::Mstsc {
             login.password.clear();
@@ -94,6 +102,22 @@ impl Login {
         }
         login.username = login.username.trim().to_owned();
         login.domain = login.domain.trim().to_owned();
+        if login.use_saved_password {
+            #[cfg(windows)]
+            {
+                let saved = credentials::read(device)
+                    .ok()
+                    .flatten()
+                    .filter(|saved| saved.username == login.username && saved.domain == login.domain)
+                    .context("保存的登录信息不可用，请重新输入密码")?;
+                use zeroize::Zeroize;
+                login.password.zeroize();
+                login.password.clone_from(&saved.password);
+                login.remember_password = false;
+            }
+            #[cfg(not(windows))]
+            bail!("请手动输入远程登录密码");
+        }
         ensure!(!login.username.is_empty(), "请输入远程登录用户名");
         ensure!(
             !login.password.is_empty()

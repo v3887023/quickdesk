@@ -5,6 +5,7 @@ import type {
   DeviceConfig,
   PairCodeInfo,
   RdpLaunch,
+  SavedRdpAccount,
   RefreshResult,
   ServerConfig,
   UpdateInfo,
@@ -17,11 +18,17 @@ export const isDevInstance =
 export const supportsQuickView =
   (window as Window & { __QUICKDESK_QUICKVIEW__?: boolean }).__QUICKDESK_QUICKVIEW__ === true;
 
+export const supportsRememberRdp =
+  (window as Window & { __QUICKDESK_REMEMBER_RDP__?: boolean }).__QUICKDESK_REMEMBER_RDP__ === true;
+
 export const api = {
   getState: () => invoke<AppSnapshot>("get_state"),
   refreshOnline: () => invoke<RefreshResult>("refresh_online"),
   connectDevice: (devId: string, rdp?: RdpLaunch) =>
     invoke<void>("connect_device", rdp ? { devId, rdp } : { devId }),
+  savedRdpAccount: (devId: string) =>
+    invoke<SavedRdpAccount | null>("saved_rdp_account", { devId }),
+  forgetRdpPassword: (devId: string) => invoke<void>("forget_rdp_password", { devId }),
   disconnectDevice: (devId: string) => invoke<void>("disconnect_device", { devId }),
   focusRemoteTab: (devId: string) => invoke<void>("focus_remote_tab", { devId }),
   showDisplaySettings: (devId: string) => invoke<void>("show_display_settings", { devId }),

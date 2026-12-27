@@ -8,6 +8,7 @@ const STABLE: Duration = Duration::from_secs(60);
 
 pub(super) enum Progress {
     Ready,
+    PasswordNotSaved,
     Retrying(usize, usize),
 }
 
