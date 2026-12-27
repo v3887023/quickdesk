@@ -16,6 +16,8 @@ sealed class SharedInput {
     int request;
     string pending;
     readonly Timer timeout = new Timer { Interval = 2500 };
+    // Screen sharing has its own relay connection, independent of QuickRDP.
+    readonly Timer keepalive = new Timer { Interval = 15000 };
     readonly Timer copied = new Timer { Interval = 40 };
     uint sequence;
     int attempts;
@@ -28,6 +30,7 @@ sealed class SharedInput {
             (uint)CHANNEL_FLAGS.CHANNEL_FLAGS_LEGACY);
         timeout.Tick += delegate { pending = null; pasteAfterCopy = false; timeout.Stop(); };
         copied.Tick += CheckCopy;
+        keepalive.Tick += delegate { Send("K"); };
     }
     public static void Host(RDPSession session) {
         try {
@@ -61,6 +64,7 @@ sealed class SharedInput {
     void Stop() {
         ready = false;
         timeout.Stop();
+        keepalive.Dispose();
         copied.Stop();
     }
     bool Send(string data) {
@@ -71,7 +75,10 @@ sealed class SharedInput {
         if (sender != peer || String.IsNullOrEmpty(data) || data.Length > Limit + 16 ||
             ((IRDPSRAPIVirtualChannel)source).Name != Name) return;
         if (viewer != null) {
-            if (data == "H" && keys == null) keys = new ViewerKeys(viewer, delegate(char c) { Send("U" + c); }, Shortcut);
+            if (data == "H" && keys == null) {
+                keys = new ViewerKeys(viewer, delegate(char c) { Send("U" + c); }, Shortcut);
+                keepalive.Start();
+            }
             else if (pending != null && data.StartsWith(pending, StringComparison.Ordinal)) {
                 string text = data.Substring(pending.Length);
                 pending = null;
@@ -82,7 +89,7 @@ sealed class SharedInput {
             }
             return;
         }
-        if (!ready) return;
+        if (!ready || data == "K") return;
         if (data == "H") Send("H");
         else if (data[0] == 'U' && data.Length == 2) Type(data[1], true);
         else if (data[0] == 'P' && SetText(data.Substring(1))) Type('V', false);

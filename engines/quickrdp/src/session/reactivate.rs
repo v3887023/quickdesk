@@ -71,6 +71,7 @@ impl Session {
                 enable_server_pointer,
                 pointer_software_rendering,
                 static_channel_chunk_size,
+                refresh_rect_support,
                 ..
             } => {
                 let (width, height) = (desktop_size.width, desktop_size.height);
@@ -94,6 +95,7 @@ impl Session {
                 if let Some(layout) = seq.monitor_layout() {
                     self.display.monitors(&layout.monitors, (width, height));
                 }
+                self.keepalive = super::keepalive::Keepalive::new(refresh_rect_support);
                 self.activation.sequence = None;
             }
             ConnectionActivationState::Redirected { .. } => bail!("远端请求重定向，请重新连接"),

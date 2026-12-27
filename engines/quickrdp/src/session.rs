@@ -17,6 +17,7 @@ use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use tracing::{debug, trace};
 
 mod display;
+mod keepalive;
 mod reactivate;
 
 use crate::clipboard;
@@ -49,6 +50,7 @@ pub struct Session {
     input: InputState,
     display: display::DisplayControl,
     activation: reactivate::Activation,
+    keepalive: keepalive::Keepalive,
 }
 
 impl Session {
@@ -78,6 +80,7 @@ impl Session {
             input: InputState::new(),
             display: display::DisplayControl::default(),
             activation: reactivate::Activation::new(result.activation_factory),
+            keepalive: keepalive::Keepalive::new(result.refresh_rect_support),
         }
     }
 
@@ -119,6 +122,7 @@ impl Session {
         }
         match self.framed.read_pdu() {
             Ok((action, payload)) => {
+                self.keepalive.received();
                 let received_at = self.framed.last_read_at();
                 trace!(?action, len = payload.len(), "收到服务端帧");
                 let outputs = self
@@ -134,6 +138,7 @@ impl Session {
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
+                self.refresh_if_idle()?;
                 Ok(None)
             }
             Err(e) => {
