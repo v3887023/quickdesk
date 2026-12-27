@@ -85,6 +85,7 @@ mod platform {
     };
 
     struct Window {
+        high: Option<u16>,
         panel: Option<isize>,
         fullscreen: bool,
         tx: Sender<InputMessage>,
@@ -214,6 +215,34 @@ mod platform {
         }
     }
 
+    fn decode(high: &mut Option<u16>, unit: u16) -> Option<char> {
+        let last = high.take();
+        match unit {
+            0xd800..=0xdbff => {
+                *high = Some(unit);
+                None
+            }
+            0xdc00..=0xdfff => char::decode_utf16([last?, unit]).next()?.ok(),
+            _ => char::from_u32(unit.into()),
+        }
+    }
+
+    #[test]
+    fn packet_code_units() {
+        let sample = "RELAY 6|Y 你好😀";
+        let mut high = None;
+        assert_eq!(
+            sample
+                .encode_utf16()
+                .filter_map(|unit| decode(&mut high, unit))
+                .collect::<String>(),
+            sample
+        );
+        assert_eq!(decode(&mut high, 0xde00), None);
+        assert_eq!(decode(&mut high, 0xd83d), None);
+        assert_eq!(decode(&mut high, 89), Some('Y'));
+    }
+
     unsafe extern "system" fn callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0 {
             let message = wparam.0 as u32;
@@ -237,9 +266,33 @@ mod platform {
                 };
                 let captured = STATE
                     .try_with(|state| {
-                        state
-                            .try_borrow_mut()
-                            .is_ok_and(|mut state| state.route(key, down, focus))
+                        state.try_borrow_mut().is_ok_and(|mut state| {
+                            // VK_PACKET carries a UTF-16 unit, not an 8-bit scan code.
+                            if key.vk
+                                == u32::from(
+                                    windows::Win32::UI::Input::KeyboardAndMouse::VK_PACKET.0,
+                                )
+                            {
+                                let Some(window) = state.windows.get_mut(&focus) else {
+                                    return false;
+                                };
+                                if down
+                                    && let Some(c) = decode(&mut window.high, raw.scanCode as u16)
+                                {
+                                    for op in [
+                                        Operation::UnicodeKeyPressed(c),
+                                        Operation::UnicodeKeyReleased(c),
+                                    ] {
+                                        let _ = window.tx.send(InputMessage::Operation(op));
+                                    }
+                                }
+                                return true;
+                            }
+                            if down && let Some(window) = state.windows.get_mut(&focus) {
+                                window.high = None;
+                            }
+                            state.route(key, down, focus)
+                        })
                     })
                     .unwrap_or(false);
                 if captured {
@@ -287,6 +340,7 @@ mod platform {
                 state.windows.insert(
                     hwnd,
                     Window {
+                        high: None,
                         panel,
                         fullscreen,
                         tx,
