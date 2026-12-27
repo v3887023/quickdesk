@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Info,
+  Keyboard,
   Monitor,
   Moon,
   RefreshCw,
@@ -15,10 +16,11 @@ import {
   Sun,
   Wrench,
 } from "lucide-react";
-import { api, formatReleaseNotes, isDevInstance } from "../api";
+import { api, formatReleaseNotes, isDevInstance, supportsWorkspaceShortcuts } from "../api";
 import type { AppSnapshot, RdpClient, UpdateProgress } from "../types";
+import { ShortcutSettings } from "../workspace-lab/ShortcutSettings";
 
-export type SettingsSection = "general" | "server" | "tools" | "about";
+export type SettingsSection = "general" | "shortcuts" | "server" | "tools" | "about";
 
 interface SettingsViewProps {
   snap: AppSnapshot;
@@ -28,7 +30,7 @@ interface SettingsViewProps {
   onToast: (kind: "info" | "success" | "warn" | "error", msg: string) => void;
 }
 
-const SECTION_ORDER: SettingsSection[] = ["general", "server", "tools", "about"];
+const SECTION_ORDER: SettingsSection[] = ["general", "shortcuts", "server", "tools", "about"];
 
 export function SettingsView({
   snap,
@@ -50,6 +52,7 @@ export function SettingsView({
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Record<SettingsSection, HTMLElement | null>>({
     general: null,
+    shortcuts: null,
     server: null,
     tools: null,
     about: null,
@@ -176,6 +179,13 @@ export function SettingsView({
           <Sliders size={14} strokeWidth={1.8} />
           <span>常规</span>
         </button>
+        {supportsWorkspaceShortcuts && (
+          <button type="button" className={`settings-nav-btn ${section === "shortcuts" ? "active" : ""}`}
+            onClick={() => scrollToSection("shortcuts")}>
+            <Keyboard size={14} strokeWidth={1.8} />
+            <span>快捷键</span>
+          </button>
+        )}
         <button
           type="button"
           className={`settings-nav-btn ${section === "server" ? "active" : ""}`}
@@ -295,7 +305,7 @@ export function SettingsView({
                     updateGeneral({ autoCheckUpdate: !snap.config.auto_check_update }),
                 },
                 {
-                  label: "隐藏 RDP 全屏顶部工具条",
+                  label: "隐藏 mstsc 全屏顶部工具条",
                   productionOnly: true,
                   hint: "Ctrl+Alt+Break",
                   checked: snap.config.hide_rdp_bar,
@@ -375,6 +385,12 @@ export function SettingsView({
             </div>
           </div>
         </section>
+
+        {supportsWorkspaceShortcuts && (
+          <section className="settings-section" ref={el => { sectionRefs.current.shortcuts = el; }}>
+            <ShortcutSettings bindings={snap.config.workspace_shortcuts} />
+          </section>
+        )}
 
         <section
           className="settings-section"

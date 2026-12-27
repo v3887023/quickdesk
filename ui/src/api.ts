@@ -20,6 +20,8 @@ export const supportsQuickView =
 
 export const supportsRememberRdp =
   (window as Window & { __QUICKDESK_REMEMBER_RDP__?: boolean }).__QUICKDESK_REMEMBER_RDP__ === true;
+export const supportsWorkspaceShortcuts =
+  (window as Window & { __QUICKDESK_WORKSPACE_SHORTCUTS__?: boolean }).__QUICKDESK_WORKSPACE_SHORTCUTS__ === true;
 
 export const api = {
   getState: () => invoke<AppSnapshot>("get_state"),
@@ -81,6 +83,8 @@ export const api = {
     invoke<void>("set_default_rdp_client", { client }),
   setRdpKeepAnimations: (enabled: boolean) =>
     invoke<void>("set_rdp_keep_animations", { enabled }),
+  setWorkspaceShortcuts: (raw: string) =>
+    invoke<void>("set_workspace_shortcuts", { raw }),
   addGroup: (name: string) => invoke<void>("add_group", { name }),
   renameGroup: (oldName: string, newName: string) =>
     invoke<void>("rename_group", { oldName, newName }),

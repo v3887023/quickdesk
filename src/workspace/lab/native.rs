@@ -297,7 +297,7 @@ pub(super) fn check_renderers(panels: &[isize], engine: u32) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn arrange(placements: Vec<Placement>, engine: u32, bindings: u32) -> Result<()> {
+pub(super) fn arrange(placements: Vec<Placement>, engine: u32, bindings: u64) -> Result<()> {
     // SAFETY: 句柄不从前端接收。每次转移前检查进程及父子关系。
     unsafe {
         for p in placements {

@@ -93,6 +93,8 @@ enum Request {
         progress: transfer::Progress,
     },
     RefreshTheme,
+    #[cfg(all(windows, feature = "tauri-workspace"))]
+    RefreshShortcuts,
     Open {
         device: String,
         message: Message,

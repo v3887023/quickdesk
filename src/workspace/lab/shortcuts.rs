@@ -4,7 +4,7 @@ use crate::commands::AppBackend;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -28,12 +28,16 @@ impl Default for Bindings {
     }
 }
 
-fn modifiers(text: &str) -> Result<u32> {
+fn modifiers(text: &str) -> Result<u8> {
     match text {
         "" => Ok(0),
+        "Ctrl" => Ok(keys::CTRL),
+        "Alt" => Ok(keys::ALT),
+        "Shift" => Ok(keys::SHIFT),
         "Ctrl+Alt" => Ok(keys::CTRL_ALT),
-        "Ctrl+Shift" => Ok(keys::CTRL_SHIFT),
-        "Alt+Shift" => Ok(keys::ALT_SHIFT),
+        "Ctrl+Shift" => Ok(keys::CTRL | keys::SHIFT),
+        "Alt+Shift" => Ok(keys::ALT | keys::SHIFT),
+        "Ctrl+Alt+Shift" => Ok(keys::CTRL_ALT | keys::SHIFT),
         _ => anyhow::bail!("无效的修饰键组合"),
     }
 }
@@ -48,8 +52,10 @@ impl Bindings {
             .unwrap_or_default()
     }
 
-    pub fn encode(&self) -> Result<u32> {
-        let mut table = keys::MARKER | modifiers(&self.number)? << 28;
+    pub fn encode(&self) -> Result<u64> {
+        let number = modifiers(&self.number)?;
+        ensure!(number != keys::SHIFT, "数字切换不能只使用 Shift");
+        let mut table = keys::MARKER | u64::from(number) << keys::NUMBER_SHIFT;
         for (i, s) in [&self.fullscreen, &self.previous, &self.next, &self.window]
             .iter()
             .enumerate()
@@ -65,23 +71,36 @@ impl Bindings {
                 keys::action(table, mods, key).is_none(),
                 "多个动作使用了相同的快捷键"
             );
-            table |= code << (i * 7);
+            table |= code << (i * keys::SLOT_BITS);
         }
         Ok(table)
     }
+}
 
-    pub fn save(app: &AppHandle, raw: &str) -> Result<Self> {
+#[tauri::command]
+pub(crate) fn set_workspace_shortcuts(
+    app: AppHandle,
+    window: WebviewWindow,
+    raw: String,
+) -> Result<(), String> {
+    (|| -> Result<()> {
+        ensure!(window.label() == "main", "请在 QuickDesk 设置中修改快捷键");
         ensure!(raw.len() <= 512, "快捷键设置过长");
-        let next = serde_json::from_str::<Self>(raw)?;
+        let next = serde_json::from_str::<Bindings>(&raw)?;
         next.encode()?;
         let backend = app.state::<Arc<AppBackend>>();
-        let mut config = backend.config.lock().unwrap();
-        let mut updated = config.clone();
-        updated.workspace_shortcuts = serde_json::to_value(&next)?;
-        crate::config::save_config(&updated)?;
-        *config = updated;
-        Ok(next)
-    }
+        {
+            let mut config = backend.config.lock().unwrap();
+            let mut updated = config.clone();
+            updated.workspace_shortcuts = serde_json::to_value(&next)?;
+            crate::config::save_config(&updated)?;
+            *config = updated;
+        }
+        let _ = super::super::send(super::Request::RefreshShortcuts);
+        crate::commands::emit_state_and_tray(&app, &backend);
+        Ok(())
+    })()
+    .map_err(|error| error.to_string())
 }
 
 fn target(order: &[Id], active: Id, code: usize) -> Option<Id> {
@@ -151,19 +170,25 @@ mod tests {
         let mut b = Bindings::default();
         let t = b.encode().unwrap();
         assert_eq!(keys::action(t, 0, "F11"), Some(1));
-        assert_eq!(keys::action(t, 1, "PageDown"), Some(3));
-        assert_eq!(keys::action(t, 1, "Digit9"), Some(19));
-        assert_eq!(keys::action(t, 1, "F8"), Some(4));
+        assert_eq!(keys::action(t, keys::CTRL_ALT, "PageDown"), Some(3));
+        assert_eq!(keys::action(t, keys::CTRL_ALT, "Digit9"), Some(19));
+        assert_eq!(keys::action(t, keys::CTRL_ALT, "F8"), Some(4));
         b.next = b.previous.clone();
         assert!(b.encode().is_err());
         b.next = "Ctrl+Alt+End".into();
         assert!(b.encode().is_err());
+        b.next = "Ctrl+Alt+Digit1".into();
+        assert!(b.encode().is_err());
         b.next = "Ctrl+Shift+ArrowLeft".into();
-        b.fullscreen.clear();
+        b.fullscreen = "Ctrl+Alt+KeyF".into();
         b.number.clear();
         let t = b.encode().unwrap();
         assert_eq!(keys::action(t, 0, "F11"), None);
-        assert_eq!(keys::action(t, 1, "Digit1"), None);
-        assert_eq!(keys::action(t, 2, "ArrowLeft"), Some(3));
+        assert_eq!(keys::action(t, keys::CTRL_ALT, "Digit1"), None);
+        assert_eq!(keys::action(t, keys::CTRL_ALT, "KeyF"), Some(1));
+        assert_eq!(
+            keys::action(t, keys::CTRL | keys::SHIFT, "ArrowLeft"),
+            Some(3)
+        );
     }
 }

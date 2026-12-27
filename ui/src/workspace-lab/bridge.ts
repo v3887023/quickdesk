@@ -43,12 +43,12 @@ export interface WorkspaceState {
   retry: [number, number] | null;
   error: string | null;
   bindings: Bindings;
-  overlay: "none" | "menu" | "settings" | "shortcuts";
+  overlay: "none" | "menu" | "settings";
 }
 
 type Action = "cancelTransfer" | "ready" | "cancelRetry" | "new" | "devices" | "closeTab" | "select" | "capture" | "drop" | "detach" | "drag" | "menu" | "settings"
   | "apply" | "dismiss" | "minimize" | "maximize" | "fullscreen" | "close" | "disconnect"
-  | "macCursor" | "shortcuts" | "saveShortcuts" | "shortcut";
+  | "macCursor" | "shortcut";
 
 export type Command = (action: Action, data?: Record<string, number | string>) => void;
 export interface Props { state: WorkspaceState; send: Command }

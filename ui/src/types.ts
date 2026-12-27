@@ -1,3 +1,5 @@
+import type { Bindings } from "./workspace-lab/shortcuts";
+
 export interface ServerConfig {
   id_server: string;
   relay_server: string;
@@ -74,6 +76,7 @@ export interface AppConfig {
   rdp_redirect_clipboard: boolean;
   default_rdp_client?: RdpClient;
   rdp_keep_animations: boolean;
+  workspace_shortcuts?: Bindings | null;
   theme: "system" | "light" | "dark" | string;
   groups: string[];
   window_width?: number;

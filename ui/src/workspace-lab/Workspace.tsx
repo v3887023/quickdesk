@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { AppWindow, ArrowRight, Check, Keyboard, Maximize, Minimize, Minus, MonitorCog, Monitor, MousePointer2, Power, Square, X } from "lucide-react";
+import { AppWindow, ArrowRight, Check, Maximize, Minimize, Minus, MonitorCog, Monitor, MousePointer2, Power, Square, X } from "lucide-react";
+import { isDevInstance } from "../api";
 import { useWorkspace, useCutout, type Props, type WorkspaceTab } from "./bridge";
 import { DisplaySettings } from "./DisplaySettings";
-import { ShortcutSettings } from "./ShortcutSettings";
 import { formatKeys, matchShortcut } from "./shortcuts";
 import { ScreenTabs, type Anchor } from "./ScreenTabs";
 import { TransferStrip } from "./TransferStrip";
@@ -96,11 +96,10 @@ export function Workspace() {
           if (tab?.quickView) openMenu({ index: tab.index, x: e.clientX, y: e.clientY });
         }}>
           {failed ? <span className="pill pill-rose">窗口操作失败</span> :
-            <span className="lab-badge">TAURI DEV</span>}
+            isDevInstance && <span className="lab-badge">DEV</span>}
         </div>
         {tab && !tab.start && !tab.quickView && !state.retry && <TransferStrip state={state} send={send} />}
         <div className="lab-tools">
-          <button title="快捷键设置" aria-label="快捷键设置" onClick={() => send("shortcuts")}><Keyboard size={18} /></button>
           {tab?.quickView ?
             <button title="指针样式" aria-label="指针样式" aria-haspopup="menu" disabled={!!state.retry}
               onClick={e => openMenu({ index: tab.index, x: e.currentTarget.getBoundingClientRect().right - 192, y: 46 })}>
@@ -129,8 +128,6 @@ export function Workspace() {
     }}>
       {state.overlay === "settings" && tab && !tab.start && !tab.quickView && state.layout &&
         <DisplaySettings key={tab.index} state={state} send={send} failed={failed} />}
-      {state.overlay === "shortcuts" &&
-        <ShortcutSettings key={JSON.stringify(state.bindings)} state={state} send={send} failed={failed} />}
       {state.overlay === "menu" && tab && tab.index === anchor.index &&
         <TabMenu key={tab.index} state={state} send={send} tab={tab} anchor={anchor} />}
     </div>}

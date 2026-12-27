@@ -1,23 +1,11 @@
-.lab-shortcuts {
-  width: 500px;
-  max-width: calc(100vw - 20px);
-  animation: none;
-}
-
-.lab-shortcuts .modal-body {
+.shortcut-settings .card-body {
+  display: grid;
   gap: 9px;
-  padding-bottom: 0;
-}
-
-.lab-shortcuts .modal-head,
-.lab-shortcuts .modal-foot,
-.lab-key-status {
-  flex-shrink: 0;
 }
 
 .lab-binding {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 202px 24px;
+  grid-template-columns: minmax(0, 1fr) minmax(100px, 36%) 24px;
   align-items: center;
   gap: 6px;
 }
@@ -53,18 +41,15 @@
 }
 
 .lab-key-status {
-  min-height: 36px;
-  padding: 4px 20px 12px;
+  min-height: 22px;
 }
 
-.lab-shortcuts:has([aria-pressed="true"]) .lab-key-status {
+.shortcut-settings:has([aria-pressed="true"]) .lab-key-status {
   color: var(--pill-indigo-fg);
 }
 
-.lab-shortcuts .modal-foot .btn {
-  min-width: 70px;
-}
-
-.lab-shortcuts .modal-foot .btn:first-child {
-  margin-right: auto;
+.shortcut-settings-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
 }

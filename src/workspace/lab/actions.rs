@@ -148,25 +148,6 @@ impl Lab {
                 let code = data["code"].as_u64().context("缺少快捷键动作")?;
                 return self.shortcut(i, code as usize).await;
             }
-            "shortcuts" => {
-                if let Some(other) = self.frames.iter().find(|f| f.overlay == "shortcuts") {
-                    if other.web.is_minimized()? {
-                        other.web.unminimize()?;
-                    }
-                    other.web.set_focus()?;
-                    return Ok(());
-                }
-                self.frames[i].overlay("shortcuts");
-            }
-            "saveShortcuts" => {
-                ensure!(f.overlay == "shortcuts", "快捷键设置已关闭");
-                self.bindings = super::Bindings::save(
-                    &self.app,
-                    data["bindings"].as_str().context("缺少快捷键设置")?,
-                )?;
-                f.overlay("none");
-                focus = Some(i);
-            }
             "fullscreen" => {
                 f.toggle()?;
                 focus = Some(i);

@@ -1,13 +1,16 @@
-//! 两个 Windows 进程共享的只读快捷键表。一个窗口属性原子更新，既不发送原始键盘事件，也不让画面线程同步等待 WebView。
+//! 编码在一个 Windows 面板属性中，宿主更新与 QuickRDP 读取不需要跨进程同步。
 pub const PROPERTY: &[u16] = &[
-    81, 117, 105, 99, 107, 68, 101, 115, 107, 46, 75, 101, 121, 115, 46, 49, 0,
-]; // QuickDesk.Keys.1
+    81, 117, 105, 99, 107, 68, 101, 115, 107, 46, 75, 101, 121, 115, 46, 50, 0,
+]; // QuickDesk.Keys.2
 pub const MESSAGE: u32 = 0x8000 + 0x472;
-pub const MARKER: u32 = 1 << 30;
-pub const CTRL_ALT: u32 = 1;
-pub const CTRL_SHIFT: u32 = 2;
-pub const ALT_SHIFT: u32 = 3;
-pub const KEYS: [&str; 16] = [
+pub const CTRL: u8 = 1;
+pub const ALT: u8 = 2;
+pub const SHIFT: u8 = 4;
+pub const CTRL_ALT: u8 = CTRL | ALT;
+pub const SLOT_BITS: usize = 10;
+pub const NUMBER_SHIFT: usize = 4 * SLOT_BITS;
+pub const MARKER: u64 = 1 << (NUMBER_SHIFT + 3);
+pub const KEYS: [&str; 64] = [
     "F1",
     "F2",
     "F3",
@@ -20,32 +23,91 @@ pub const KEYS: [&str; 16] = [
     "F10",
     "F11",
     "F12",
+    "KeyA",
+    "KeyB",
+    "KeyC",
+    "KeyD",
+    "KeyE",
+    "KeyF",
+    "KeyG",
+    "KeyH",
+    "KeyI",
+    "KeyJ",
+    "KeyK",
+    "KeyL",
+    "KeyM",
+    "KeyN",
+    "KeyO",
+    "KeyP",
+    "KeyQ",
+    "KeyR",
+    "KeyS",
+    "KeyT",
+    "KeyU",
+    "KeyV",
+    "KeyW",
+    "KeyX",
+    "KeyY",
+    "KeyZ",
+    "Digit0",
+    "Digit1",
+    "Digit2",
+    "Digit3",
+    "Digit4",
+    "Digit5",
+    "Digit6",
+    "Digit7",
+    "Digit8",
+    "Digit9",
     "PageUp",
     "PageDown",
     "ArrowLeft",
     "ArrowRight",
+    "ArrowUp",
+    "ArrowDown",
+    "Home",
+    "End",
+    "Insert",
+    "Delete",
+    "Minus",
+    "Equal",
+    "Comma",
+    "Period",
+    "Slash",
+    "Backslash",
 ];
 
-// 四个动作各占 7 位，0 表示未绑定。28..29 位保存序号切换的修饰键。
-pub fn chord(modifiers: u32, key: &str) -> Option<u32> {
-    let index = KEYS.iter().position(|&k| k == key)? as u32;
-    if modifiers > 3 || (modifiers == 0 && index >= 12) {
+pub fn chord(modifiers: u8, key: &str) -> Option<u64> {
+    let index = KEYS.iter().position(|&k| k == key)?;
+    let function = index < 12;
+    let printable = (12..48).contains(&index) || index >= 58;
+    if modifiers > 7
+        || (modifiers == 0 && !function)
+        || (modifiers == SHIFT && printable)
+        || (modifiers & ALT != 0 && key == "F4")
+        || (modifiers == CTRL_ALT && key == "End")
+    {
         return None;
     }
-    Some(1 + 16 * modifiers + index)
+    Some(1 + 64 * u64::from(modifiers) + index as u64)
 }
 
-pub fn action(table: u32, modifiers: u32, key: &str) -> Option<usize> {
+pub fn action(table: u64, modifiers: u8, key: &str) -> Option<usize> {
     if table & MARKER == 0 {
         return None;
     }
-    if let Some(digit) = key.strip_prefix("Digit") {
-        let n = digit.parse::<usize>().ok()?;
-        return ((1..=9).contains(&n) && modifiers != 0 && ((table >> 28) & 3) == modifiers)
-            .then_some(n + 10);
+    if modifiers != 0 && (table >> NUMBER_SHIFT) & 7 == u64::from(modifiers) {
+        if let Some(digit) = key
+            .strip_prefix("Digit")
+            .and_then(|digit| digit.parse::<usize>().ok())
+        {
+            if (1..=9).contains(&digit) {
+                return Some(digit + 10);
+            }
+        }
     }
     let code = chord(modifiers, key)?;
     (0..4)
-        .find(|i| (table >> (7 * i)) & 127 == code)
+        .find(|i| (table >> (SLOT_BITS * i)) & ((1 << SLOT_BITS) - 1) == code)
         .map(|i| i + 1)
 }

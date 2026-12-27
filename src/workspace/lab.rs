@@ -4,7 +4,7 @@ mod frame;
 #[path = "../../shared/workspace_keys.rs"]
 mod keys;
 mod moving;
-mod shortcuts;
+pub(crate) mod shortcuts;
 use shortcuts::Bindings;
 mod native;
 mod progress;
@@ -98,6 +98,11 @@ impl Lab {
             }
             Request::RefreshTheme => {
                 self.dark = dark();
+                self.broadcast()?;
+            }
+            Request::RefreshShortcuts => {
+                self.bindings = Bindings::load(&self.app);
+                self.fit(None).await?;
                 self.broadcast()?;
             }
             Request::Send(Message::Ready { key, pid, layout }) => {

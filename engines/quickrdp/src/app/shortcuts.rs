@@ -22,23 +22,15 @@ fn modifier(key: KeyCode) -> u8 {
 fn shortcut_name(key: KeyCode) -> Option<&'static str> {
     use KeyCode::*;
     let list = [
-        F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, PageUp, PageDown, ArrowLeft, ArrowRight,
+        F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, KeyA, KeyB, KeyC, KeyD, KeyE, KeyF,
+        KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU,
+        KeyV, KeyW, KeyX, KeyY, KeyZ, Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6,
+        Digit7, Digit8, Digit9, PageUp, PageDown, ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Home,
+        End, Insert, Delete, Minus, Equal, Comma, Period, Slash, Backslash,
     ];
-    if let Some(i) = list.iter().position(|&k| k == key) {
-        return Some(keys::KEYS[i]);
-    }
-    Some(match key {
-        Digit1 => "Digit1",
-        Digit2 => "Digit2",
-        Digit3 => "Digit3",
-        Digit4 => "Digit4",
-        Digit5 => "Digit5",
-        Digit6 => "Digit6",
-        Digit7 => "Digit7",
-        Digit8 => "Digit8",
-        Digit9 => "Digit9",
-        _ => return None,
-    })
+    list.iter()
+        .position(|&code| code == key)
+        .map(|index| keys::KEYS[index])
 }
 
 #[derive(Default)]
@@ -50,14 +42,8 @@ pub(super) struct Keyboard {
 }
 
 impl Keyboard {
-    fn combo(&self) -> Option<u32> {
-        match self.held.iter().fold(0, |m, &k| m | modifier(k)) {
-            0 => Some(0),
-            3 => Some(keys::CTRL_ALT),
-            5 => Some(keys::CTRL_SHIFT),
-            6 => Some(keys::ALT_SHIFT),
-            _ => None,
-        }
+    fn combo(&self) -> u8 {
+        self.held.iter().fold(0, |mask, &key| mask | modifier(key))
     }
     fn flush(&mut self, mut send: impl FnMut(Operation)) {
         for &key in &self.held {
@@ -72,7 +58,7 @@ impl Keyboard {
     // 修饰键先留在本机，确定为普通组合键或鼠标操作才补发。单独按下并松开仍按原顺序转发。
     fn route(
         &mut self,
-        table: u32,
+        table: u64,
         key: KeyCode,
         down: bool,
         repeat: bool,
@@ -106,9 +92,8 @@ impl Keyboard {
             return None;
         }
         if down
-            && let Some(combo) = self.combo()
             && let Some(name) = shortcut_name(key)
-            && let Some(code) = keys::action(table, combo, name)
+            && let Some(code) = keys::action(table, self.combo(), name)
         {
             self.local.insert(key);
             self.consumed = true;
@@ -117,7 +102,7 @@ impl Keyboard {
         if down {
             self.flush(&mut send);
         }
-        if key == KeyCode::End && down && self.combo() == Some(keys::CTRL_ALT) {
+        if key == KeyCode::End && down && self.combo() == keys::CTRL_ALT {
             self.local.insert(key);
             if !repeat {
                 for op in input::remote_ctrl_alt_del_operations() {
@@ -144,7 +129,7 @@ impl ScreenView {
         };
         let hwnd = HWND(panel.get() as _);
         // SAFETY: 宿主面板来自本次会话。属性值仅表示数字编码，不解引用。
-        let table = unsafe { GetPropW(hwnd, PCWSTR(keys::PROPERTY.as_ptr())) }.0 as u32;
+        let table = unsafe { GetPropW(hwnd, PCWSTR(keys::PROPERTY.as_ptr())) }.0 as usize as u64;
         if table & keys::MARKER == 0 {
             return false;
         }
@@ -180,17 +165,18 @@ mod tests {
     use KeyCode::*;
     #[test]
     fn local_chord_never_sends_modifiers_or_repeats() {
-        let t = keys::MARKER | (keys::chord(keys::CTRL_ALT, "PageDown").unwrap() << 14);
+        let t =
+            keys::MARKER | (keys::chord(keys::CTRL_ALT, "KeyF").unwrap() << (2 * keys::SLOT_BITS));
         let mut keyboard = Keyboard::default();
         let mut out = vec![];
         let mut route = |k, d, r| keyboard.route(t, k, d, r, |op| out.push(op));
         route(ControlLeft, true, false);
         route(AltLeft, true, false);
-        assert_eq!(route(PageDown, true, false), Some(3));
-        assert_eq!(route(PageDown, true, true), None);
+        assert_eq!(route(KeyF, true, false), Some(3));
+        assert_eq!(route(KeyF, true, true), None);
         route(AltLeft, false, false);
         route(ControlLeft, false, false);
-        route(PageDown, false, false);
+        route(KeyF, false, false);
         assert!(out.is_empty());
     }
     #[test]
