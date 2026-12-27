@@ -1,4 +1,4 @@
-//! Windows 系统快捷键。Win 组合与 Alt+Tab 只在全屏、且远端画面有焦点时由 QuickRDP 接管。
+//! 全屏画面获得焦点时，在 Windows 分发全局热键前处理远端系统键和功能键。
 use ironrdp::input::{Operation, Scancode};
 
 const VK_TAB: u32 = 0x09;
@@ -9,7 +9,10 @@ const VK_ESCAPE: u32 = 0x1B;
 const VK_SPACE: u32 = 0x20;
 const VK_LWIN: u32 = 0x5B;
 const VK_RWIN: u32 = 0x5C;
+const VK_F1: u32 = 0x70;
 const VK_F4: u32 = 0x73;
+const VK_F11: u32 = 0x7A;
+const VK_F12: u32 = 0x7B;
 const VK_LSHIFT: u32 = 0xA0;
 const VK_RSHIFT: u32 = 0xA1;
 const VK_LCONTROL: u32 = 0xA2;
@@ -30,6 +33,12 @@ fn is_ctrl(vk: u32) -> bool {
     matches!(vk, VK_CONTROL | VK_LCONTROL | VK_RCONTROL)
 }
 
+fn function_key(vk: u32) -> Option<usize> {
+    (VK_F1..=VK_F12)
+        .contains(&vk)
+        .then(|| (vk - VK_F1) as usize)
+}
+
 fn forward(
     vk: u32,
     fullscreen: bool,
@@ -41,7 +50,12 @@ fn forward(
     if is_win(vk) || remote_win || (alt && vk == VK_TAB) {
         return fullscreen;
     }
-    standalone && ((alt && matches!(vk, VK_ESCAPE | VK_F4 | VK_SPACE)) || (ctrl && vk == VK_ESCAPE))
+    if standalone
+        && ((alt && matches!(vk, VK_ESCAPE | VK_F4 | VK_SPACE)) || (ctrl && vk == VK_ESCAPE))
+    {
+        return true;
+    }
+    fullscreen && function_key(vk).is_some() && !(standalone && vk == VK_F11)
 }
 
 fn key_operation(scan: u8, extended: bool, down: bool) -> Operation {
@@ -140,14 +154,15 @@ mod platform {
             let Some(window) = self.windows.get(&focus) else {
                 return false;
             };
-            let fullscreen = match window.panel {
+            let (fullscreen, bindings) = match window.panel {
                 Some(panel) => {
                     // SAFETY: the registered panel belongs to this embedded renderer.
                     let value =
                         unsafe { GetPropW(HWND(panel as _), PCWSTR(keys::PROPERTY.as_ptr())) };
-                    value.0 as usize as u64 & keys::FULLSCREEN_SYSTEM_KEYS != 0
+                    let bindings = value.0 as usize as u64;
+                    (bindings & keys::FULLSCREEN_SYSTEM_KEYS != 0, bindings)
                 }
-                None => window.fullscreen,
+                None => (window.fullscreen, 0),
             };
             if !forward(
                 key.vk,
@@ -160,7 +175,18 @@ mod platform {
                 return false;
             }
 
-            if (alt && key.vk == VK_TAB) || is_win(key.vk) {
+            if !remote_win && let Some(index) = function_key(key.vk) {
+                let shift = self.held.iter().any(|held| is_shift(held.vk));
+                let modifiers = (if ctrl { keys::CTRL } else { 0 })
+                    | (if alt { keys::ALT } else { 0 })
+                    | (if shift { keys::SHIFT } else { 0 });
+                if keys::action(bindings, modifiers, keys::KEYS[index]).is_some() {
+                    // A configured QuickDesk action is handled by the workspace keyboard.
+                    return false;
+                }
+            }
+
+            if (alt && key.vk == VK_TAB) || is_win(key.vk) || function_key(key.vk).is_some() {
                 // The embedded keyboard defers modifiers until it sees an ordinary key.
                 // Deliver held modifiers before the system key, then let their real ups
                 // also clear the renderer's deferred keyboard state.
@@ -333,5 +359,17 @@ mod tests {
         assert!(forward(VK_F4, false, false, true, false, true));
         assert!(forward(VK_ESCAPE, false, false, false, true, true));
         assert!(!forward(VK_SPACE, true, false, true, false, false));
+    }
+
+    #[test]
+    fn captures_function_keys_only_in_fullscreen() {
+        for standalone in [false, true] {
+            assert!(forward(VK_F1, true, false, false, false, standalone));
+            assert!(!forward(VK_F1, false, false, false, false, standalone));
+            assert!(forward(VK_F1 + 1, true, false, true, false, standalone));
+            assert!(!forward(VK_F1 + 1, false, false, false, false, standalone));
+        }
+        assert!(!forward(VK_F11, true, false, false, false, true));
+        assert!(forward(VK_F11, true, false, false, false, false));
     }
 }
