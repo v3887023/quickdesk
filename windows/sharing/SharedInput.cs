@@ -9,7 +9,7 @@ sealed class SharedInput {
     const string Name = "qdtext1";
     const int Limit = 65536;
     readonly IRDPSRAPIVirtualChannel channel;
-    readonly Form viewer;
+    readonly ViewerFrame viewer;
     readonly ClipboardTransfer transfer;
     IntPtr pasteWindow;
     uint pasteSequence;
@@ -28,7 +28,7 @@ sealed class SharedInput {
     bool pasteAfterCopy;
     IntPtr copyWindow;
 
-    SharedInput(IRDPSRAPIVirtualChannelManager manager, Form form) {
+    SharedInput(IRDPSRAPIVirtualChannelManager manager, ViewerFrame form) {
         viewer = form;
         transfer = new ClipboardTransfer(Send, Status, FailTransfer);
         channel = manager.CreateVirtualChannel(Name, CHANNEL_PRIORITY.CHANNEL_PRIORITY_HI,
@@ -55,7 +55,7 @@ sealed class SharedInput {
             session.OnAttendeeDisconnected += delegate { input.Stop(); };
         } catch (COMException) {} // Legacy Windows builds can still share the screen.
     }
-    public static void View(RDPViewer api, Form form) {
+    public static void View(RDPViewer api, ViewerFrame form) {
         try {
             var input = new SharedInput(api.VirtualChannelManager, form);
             api.OnChannelDataReceived += input.Receive;
@@ -85,7 +85,7 @@ sealed class SharedInput {
     }
     void Status(string message) {
         if (viewer != null && !viewer.IsDisposed)
-            viewer.Text = "QuickDesk · 加入现有会话" + (message.Length == 0 ? "" : " · " + message);
+            viewer.SetStatus(message);
     }
     bool Send(string data) {
         try { channel.SendData(data, peer, 0); return true; }

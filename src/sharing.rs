@@ -88,15 +88,22 @@ fn check_response(line: &str) -> Result<()> {
     }
     Ok(())
 }
+
+fn sharing_theme(theme: &str) -> &'static str {
+    match theme {
+        "dark" => "dark",
+        "light" => "light",
+        _ => "system",
+    }
+}
+
 async fn offer(label: &str) -> Result<Offer> {
     let label: String = label.chars().filter(|c| !c.is_control()).take(24).collect();
     let theme = std::fs::read(crate::config::config_file_path())
         .ok()
         .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
-        .map_or("system", |config| match config["theme"].as_str() {
-            Some("dark") => "dark",
-            Some("light") => "light",
-            _ => "system",
+        .map_or("system", |config| {
+            sharing_theme(config["theme"].as_str().unwrap_or_default())
         });
     let request = format!("{label}\n{theme}");
     if background::in_service_session()? {
@@ -198,8 +205,18 @@ pub async fn host(
     stream.set_raw();
     let (mut raw, rest) = stream.into_raw_parts();
     tcp.write_all(&rest).await?;
+    // The sharing stream cannot be used after either peer leaves. Waiting for
+    // both directions to reach EOF can leave the consent slot held by an idle pipe.
+    let relay = async {
+        let (mut desktop_read, mut desktop_write) = tokio::io::split(&mut tcp);
+        let (mut peer_read, mut peer_write) = raw.split();
+        tokio::select! {
+            result = tokio::io::copy(&mut desktop_read, &mut peer_write) => result,
+            result = tokio::io::copy(&mut peer_read, &mut desktop_write) => result,
+        }
+    };
     tokio::select! {
-        result = tokio::io::copy_bidirectional(&mut tcp, &mut raw) => {
+        result = relay => {
             // The native sharing control can reset the socket when its window closes.
             if let Err(e) = result { span.io("share_transport_closed", &e); }
         },
@@ -248,7 +265,14 @@ pub async fn join(
     span.mark("share_invited");
     ticket_parts(&invitation.ticket)?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let input = format!("{} {}", listener.local_addr()?.port(), invitation.ticket);
+    let device: String = d.name.chars().filter(|c| !c.is_control()).take(80).collect();
+    let input = format!(
+        "{} {}\n{}\n{}",
+        listener.local_addr()?.port(),
+        invitation.ticket,
+        sharing_theme(&cfg.theme),
+        device,
+    );
     let (mut child, mut output) = start("view", &input).await?;
     let (mut local, _) = tokio::select! {
         result = timeout(Duration::from_secs(15),listener.accept())=>result.context("等待桌面共享窗口超时")??,
@@ -274,11 +298,19 @@ pub async fn join(
         ConnPhase::Connected,
         Some(format!("{route} · 同屏")),
     );
-    tokio::select! {
-        _ = transfer => (),
-        _ = child.wait()=>(),
+    let mut end = String::new();
+    let closed_by_user = tokio::select! {
+        biased;
+        result = output.read_line(&mut end) => result.is_ok() && end.trim() == "USER_CLOSED",
+        _ = &mut transfer => false,
+    };
+    if closed_by_user {
+        // Give the native viewer a chance to flush its disconnect message.
+        let _ = timeout(Duration::from_millis(500), &mut transfer).await;
+        Ok(String::new())
+    } else {
+        Ok(invitation.nonce)
     }
-    Ok(invitation.nonce)
 }
 
 #[cfg(test)]

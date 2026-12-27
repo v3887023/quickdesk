@@ -24,7 +24,7 @@ $arguments = @(
     "/resource:$PSScriptRoot\SharingControls.xaml,SharingControls.xaml"
     "$PSScriptRoot\SharingChrome.cs", "$PSScriptRoot\ConsentDialog.cs", "$PSScriptRoot\Share.cs", "$PSScriptRoot\SharedInput.cs"
     "$PSScriptRoot\ClipboardPayload.cs", "$PSScriptRoot\ClipboardTransfer.cs"
-    "$PSScriptRoot\ViewerKeys.cs", "$PSScriptRoot\SessionChannel.cs"
+    "$PSScriptRoot\ViewerFrame.cs", "$PSScriptRoot\ViewerKeys.cs", "$PSScriptRoot\SessionChannel.cs"
 )
 & "$framework/csc.exe" @arguments
 if($LASTEXITCODE){throw '无法编译桌面共享组件'}

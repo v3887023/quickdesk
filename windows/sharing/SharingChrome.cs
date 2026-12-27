@@ -18,7 +18,7 @@ static class SharingChrome {
         return window;
     }
 
-    static bool IsDark(string theme) {
+    public static bool IsDark(string theme) {
         if (theme == "dark") return true;
         if (theme == "light") return false;
         using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")) {

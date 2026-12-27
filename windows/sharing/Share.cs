@@ -1,5 +1,5 @@
 using System;
-using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using System.Windows.Threading;
@@ -10,6 +10,7 @@ using RDPCOMAPILib;
 static class Share {
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
     [STAThread] static void Main(string[] args) {
+        if (args.Length == 1 && args[0] == "view") ViewerFrame.EnableDpiScaling();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         try {
@@ -103,6 +104,8 @@ static class Share {
     }
     static void View() {
         var args = Console.ReadLine().Split(' ');
+        string theme = Console.ReadLine();
+        string device = Console.ReadLine();
         var doc = Parse(Utf8.GetString(Convert.FromBase64String(args[2])));
         // Only the authenticated peer supplies an invitation. Discard every
         // advertised route so the viewer can only use our loopback listener.
@@ -114,20 +117,38 @@ static class Share {
         endpoint.SetAttribute("N","127.0.0.1");
         while (transport.HasChildNodes) transport.RemoveChild(transport.FirstChild);
         transport.AppendChild(endpoint);
-        var form = new Form { Text = "QuickDesk · 加入现有会话", StartPosition = FormStartPosition.CenterScreen,
-            ClientSize = new Size(1080,760), MinimumSize = new Size(480,320) };
+        var form = new ViewerFrame(device, theme);
         var view = new Viewer { Dock = DockStyle.Fill };
         form.Controls.Add(view);
         form.Show();
         var api = view.ControlApi;
-        api.OnConnectionFailed += delegate { Console.WriteLine("FAILED"); form.Close(); };
-        api.OnConnectionTerminated += delegate { form.Close(); };
+        bool closing = false, remoteEnded = false;
+        form.FormClosing += delegate {
+            closing = true;
+            if (!remoteEnded) Console.WriteLine("USER_CLOSED");
+            try { api.Disconnect(); }
+            catch (COMException) {} // The remote side can already be gone.
+        };
+        api.OnConnectionFailed += delegate {
+            if (closing) return;
+            remoteEnded = true;
+            Console.WriteLine("FAILED");
+            form.Close();
+        };
+        api.OnConnectionTerminated += delegate {
+            if (closing) return;
+            remoteEnded = true;
+            form.Close();
+        };
         api.OnConnectionEstablished += delegate {
+            if (closing) return;
             form.BeginInvoke(new Action(delegate {
+                if (closing) return;
                 form.TopMost = true;
                 form.Activate();
                 view.Focus();
                 form.TopMost = false;
+                form.SetConnected();
                 Console.WriteLine("READY");
             }));
         };
