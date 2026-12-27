@@ -50,7 +50,7 @@ static class Share {
             var allow = new Button { Text = "允许控制", DialogResult = DialogResult.Yes, Bounds = new Rectangle(206,120,100,36) };
             var deny = new Button { Text = "拒绝", DialogResult = DialogResult.No, Bounds = new Rectangle(318,120,100,36) };
             form.Controls.Add(new Label { Text = "已配对设备「" + client + "」请求加入当前桌面。", UseMnemonic=false, Bounds = new Rectangle(22,20,396,46) });
-            form.Controls.Add(new Label { Text = "允许后，对方可以看到整个桌面、操作键鼠并复制粘贴文本。", Bounds = new Rectangle(22,70,396,42) });
+            form.Controls.Add(new Label { Text = "允许后，对方可查看桌面、操作键鼠，双向复制文本、图片和文件。", Bounds = new Rectangle(22,70,396,42) });
             form.Controls.Add(deny); form.Controls.Add(allow);
             form.CancelButton = deny; form.AcceptButton = deny;
             using (var timer = new Timer { Interval = 30000 }) {
