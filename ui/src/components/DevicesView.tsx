@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  ArrowUpRight,
   Copy,
   Edit3,
   List,
@@ -16,8 +17,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, maskId, modeLabel, presetLabel } from "../api";
-import type { AppSnapshot, DeviceConfig } from "../types";
+import { api, isDevInstance, maskId, modeLabel, presetLabel } from "../api";
+import { clientLabel, clientOf, dualPresets, isDual, isLan, isOnline as knownOnline, workspaceMode } from "../rdp";
+import { MacIcon } from "./MacIcon";
+import type { AppSnapshot, DeviceConfig, RdpClient } from "../types";
 
 interface DevicesViewProps {
   snap: AppSnapshot;
@@ -28,6 +31,8 @@ interface DevicesViewProps {
   searchInputRef: RefObject<HTMLInputElement>;
   onRefresh: () => void;
   onAddDevice: () => void;
+  onAddLan: () => void;
+  onConnect: (device: DeviceConfig, client?: RdpClient) => void;
   onEditDevice: (dev: DeviceConfig) => void;
   onAskDelete: (dev: DeviceConfig) => void;
   onOpenManageGroups: () => void;
@@ -36,13 +41,7 @@ interface DevicesViewProps {
 }
 
 function OsIcon({ os }: { os: string }) {
-  if (os === "macos") {
-    return (
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-        <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z" />
-      </svg>
-    );
-  }
+  if (os === "macos") return <MacIcon />;
   if (os === "linux") return <Terminal size={15} strokeWidth={1.7} />;
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -59,6 +58,8 @@ const QUICK_PRESETS = [
   { key: "1080p_fullscreen", title: "1080P", sub: "1920×1080" },
 ] as const;
 
+const TAB_PRESETS = [...QUICK_PRESETS.filter(p => p.key !== "multimon"), ...dualPresets];
+
 export function DevicesView({
   snap,
   selectedGroup,
@@ -68,6 +69,8 @@ export function DevicesView({
   searchInputRef,
   onRefresh,
   onAddDevice,
+  onAddLan,
+  onConnect,
   onEditDevice,
   onAskDelete,
   onOpenManageGroups,
@@ -83,7 +86,7 @@ export function DevicesView({
   const [spinOnce, setSpinOnce] = useState(false);
   const [onlyOnline, setOnlyOnline] = useState(false);
   const [onlyPinned, setOnlyPinned] = useState(false);
-  const [osFilter, setOsFilter] = useState<"windows" | "macos" | null>(null);
+  const [osFilter, setOsFilter] = useState<"windows" | "macos" | "linux" | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const spinTimer = useRef<number | null>(null);
 
@@ -107,10 +110,13 @@ export function DevicesView({
   const devs = snap.config.devices;
   const hasServer =
     Boolean(snap.config.server.id_server.trim()) && Boolean(snap.config.server.key.trim());
-  const onlineCount = devs.filter((d) => snap.online[d.peer_id]).length;
+  const onlineCount = devs.filter((d) => knownOnline(d, snap)).length;
   const pinnedCount = devs.filter((d) => d.pinned).length;
-  const winCount = devs.filter((d) => d.os === "windows").length;
-  const macCount = devs.filter((d) => d.os === "macos").length;
+  const systems = [
+    { os: "windows", label: "Windows" },
+    { os: "macos", label: "Mac" },
+    { os: "linux", label: "Linux" },
+  ] as const;
 
   const groupCounts = new Map<string, number>();
   for (const g of snap.config.groups ?? []) {
@@ -139,7 +145,7 @@ export function DevicesView({
   const q = searchQuery.trim().toLowerCase();
   const filtered = devs
     .filter((d) => {
-      if (onlyOnline && !snap.online[d.peer_id]) return false;
+      if (onlyOnline && !knownOnline(d, snap)) return false;
       if (onlyPinned && !d.pinned) return false;
       if (osFilter !== null && d.os !== osFilter) return false;
       if (selectedGroup !== null && d.group.trim() !== selectedGroup) return false;
@@ -213,17 +219,23 @@ export function DevicesView({
     const phase = snap.conn_states?.[dev.id];
     const isConn = phase === "connected" || Boolean(snap.connected[dev.id]);
     const isConnecting = phase === "connecting";
-    const isOnline = snap.online[dev.peer_id];
+    const lan = isLan(dev);
+    const isOnline = lan ? undefined : snap.online[dev.peer_id];
+    const alternate = clientOf(dev) === "quickrdp" ? "mstsc" : "quickrdp";
     const connMode = snap.modes[dev.id];
+    const hasTab = isConn && workspaceMode(connMode) === dev.mode;
     const statusMsg = snap.statuses[dev.id];
 
     return (
       <div
         key={dev.id}
         className="device-row"
-        onDoubleClick={() => {
-          if (!isConn && !isConnecting && isOnline !== false) {
-            api.connectDevice(dev.id);
+        onDoubleClick={(e) => {
+          if ((e.target as Element).closest("button, input, .dropdown-menu, .res-popover")) return;
+          if (hasTab) {
+            void api.focusRemoteTab(dev.id);
+          } else if (!isConn && !isConnecting && isOnline !== false) {
+            onConnect(dev);
           }
         }}
       >
@@ -243,18 +255,33 @@ export function DevicesView({
               )}
             </div>
             <div className="dev-sub">
-              <span>{modeLabel(dev.mode)}</span>
+              <span>{clientLabel(dev)}</span>
               <span>·</span>
-              <span>{dev.auth_mode === "trusted_key" ? "免密信任" : "密码"}</span>
-              <span>·</span>
-              <span className="mono">{maskId(dev.peer_id)}</span>
+              {lan ? (
+                <span className="mono">{dev.peer_id}:{dev.remote_port}</span>
+              ) : (
+                <>
+                  <span>{dev.auth_mode === "trusted_key" ? "免密信任" : "密码"}</span>
+                  <span>·</span>
+                  <span className="mono">{maskId(dev.peer_id)}</span>
+                </>
+              )}
             </div>
           </div>
         </div>
 
         {/* Flexible Resolution / Mode Cell */}
         <div style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
-          {dev.mode === "rdp" ? (
+          {hasTab && dev.mode === "rdp" ? (
+            <button type="button" className="res-trigger" title="调整本次会话的屏幕数量、分辨率和缩放"
+              onClick={() => api.showDisplaySettings(dev.id).catch(() => onToast("error", "无法打开显示设置"))}>
+              <Monitor size={14} />显示设置
+            </button>
+          ) : dev.mode === "quickview" ? (
+            <span className="rdp-tip" title="仅在本次安全连接有效时共享">
+              Mac 主屏{isConn && (hasTab ? " · 标签页" : " · 独立窗口")}
+            </span>
+          ) : dev.mode === "rdp" ? (
             <>
               <button
                 type="button"
@@ -279,7 +306,7 @@ export function DevicesView({
                 <div className="res-popover">
                   <div className="res-popover-title">快捷分辨率</div>
                   <div className="res-preset-grid">
-                    {QUICK_PRESETS.map((p) => {
+                    {(clientOf(dev) === "quickrdp" ? TAB_PRESETS : QUICK_PRESETS).map((p) => {
                       const active = dev.rdp_preset === p.key;
                       return (
                         <button
@@ -287,7 +314,7 @@ export function DevicesView({
                           type="button"
                           className={`res-preset-btn ${active ? "active" : ""}`}
                           onClick={async () => {
-                            await api.setDevicePreset(dev.id, p.key);
+                            await api.setDevicePreset(dev.id, p.key, undefined, undefined, !isDual(p.key));
                             setResOpenId(null);
                             onToast("info", `已切换「${dev.name}」为 ${p.title}`);
                           }}
@@ -366,13 +393,17 @@ export function DevicesView({
           {isConn ? (
             <span className="pill pill-indigo">
               <span className="pill-dot" />
-              {connMode ? `已连接 · ${connMode}` : "已连接"}
+              {lan && connMode?.includes("mstsc") ? "LAN · 客户端已启动" :
+                dev.mode === "quickview" ? "已连接 · LAN" :
+                connMode ? `已连接 · ${connMode}` : "已连接"}
             </span>
           ) : isConnecting ? (
             <span className="pill pill-amber">
               <span className="pill-dot" />
-              连接中
+              {statusMsg?.startsWith("正在重连 ") ? statusMsg : "连接中"}
             </span>
+          ) : lan ? (
+            <span className="pill pill-indigo" title="直接连接局域网地址，不查询中继在线状态">LAN 直连</span>
           ) : isOnline === true ? (
             <span className="pill pill-green">
               <span className="pill-dot" />
@@ -395,6 +426,13 @@ export function DevicesView({
 
         {/* Actions Cell */}
         <div className="actions-col" onClick={(e) => e.stopPropagation()}>
+          {hasTab && (
+            <button type="button" className="btn btn-sm" style={{ padding: 5 }}
+              title="切换到远程标签页" aria-label="切换到远程标签页"
+              onClick={() => api.focusRemoteTab(dev.id)}>
+              <ArrowUpRight size={15} />
+            </button>
+          )}
           {isConn ? (
             <button
               className="btn btn-sm btn-danger-soft"
@@ -415,8 +453,9 @@ export function DevicesView({
             </button>
           ) : (
             <button
-              className={`btn btn-sm ${isOnline ? "btn-primary" : ""}`}
-              onClick={() => api.connectDevice(dev.id)}
+              className={`btn btn-sm ${isOnline || lan ? "btn-primary" : ""}`}
+              title={`使用${clientLabel(dev)}连接`}
+              onClick={() => onConnect(dev)}
             >
               连接
             </button>
@@ -425,6 +464,8 @@ export function DevicesView({
           <button
             className="btn btn-sm"
             style={{ width: 28, padding: 0 }}
+            aria-label="更多操作"
+            title="更多操作"
             onClick={() => {
               setResOpenId(null);
               setMenuOpenId(menuOpenId === dev.id ? null : dev.id);
@@ -434,7 +475,20 @@ export function DevicesView({
           </button>
 
           {menuOpenId === dev.id && (
-            <div className="dropdown-menu">
+            <div className="dropdown-menu device-actions">
+              {dev.mode === "rdp" && !isConn && !isConnecting && isOnline !== false && (
+                <>
+                  <button className="dropdown-item" onClick={() => {
+                    setMenuOpenId(null);
+                    onConnect(dev, alternate);
+                  }}>
+                    <ArrowUpRight size={13} />
+                    {alternate === "quickrdp" ? "本次使用 QuickRDP" :
+                      isDual(dev.rdp_preset) ? "本次使用系统 RDP（本地多屏）" : "本次使用系统 RDP"}
+                  </button>
+                  <div className="dropdown-sep" />
+                </>
+              )}
               <button
                 className="dropdown-item"
                 onClick={async () => {
@@ -461,11 +515,11 @@ export function DevicesView({
                 onClick={() => {
                   setMenuOpenId(null);
                   navigator.clipboard.writeText(dev.peer_id);
-                  onToast("success", "已复制设备 ID");
+                  onToast("success", lan ? "已复制 IP 地址" : "已复制设备 ID");
                 }}
               >
                 <Copy size={13} />
-                复制设备 ID
+                {lan ? "复制 IP 地址" : "复制设备 ID"}
               </button>
               <div className="dropdown-sep" />
               <button
@@ -605,23 +659,23 @@ export function DevicesView({
               <span className="chip-count">{onlineCount}</span>
             </button>
 
-            <button
-              type="button"
-              className={`filter-chip header-filter ${osFilter === "windows" ? "active" : ""}`}
-              onClick={() => setOsFilter((v) => (v === "windows" ? null : "windows"))}
-            >
-              <span>Windows</span>
-              <span className="chip-count">{winCount}</span>
-            </button>
-
-            <button
-              type="button"
-              className={`filter-chip header-filter ${osFilter === "macos" ? "active" : ""}`}
-              onClick={() => setOsFilter((v) => (v === "macos" ? null : "macos"))}
-            >
-              <span>Mac</span>
-              <span className="chip-count">{macCount}</span>
-            </button>
+            {systems.map(({ os, label }) => {
+              const count = devs.filter(d => d.os === os).length;
+              const active = osFilter === os;
+              if (os === "linux" && !count && !active) return null;
+              return (
+                <button
+                  key={os}
+                  type="button"
+                  aria-pressed={active}
+                  className={`filter-chip header-filter ${active ? "active" : ""}`}
+                  onClick={() => setOsFilter(active ? null : os)}
+                >
+                  <span>{label}</span>
+                  <span className="chip-count">{count}</span>
+                </button>
+              );
+            })}
 
             {pinnedCount > 0 && (
               <button
@@ -666,7 +720,9 @@ export function DevicesView({
             <div style={{ color: "var(--text-muted)", maxWidth: 400, fontSize: 12.5 }}>
               {hasServer
                 ? "在目标电脑「本机被控」生成 6 位配对码后即可一键配对直连。"
-                : "请先在「设置」中配置中继服务器。"}
+                : isDevInstance
+                  ? "局域网内可用 IP 地址连接 Windows、Linux 远程桌面或 macOS QuickView。"
+                  : "局域网 RDP 可直接使用 IP 地址连接。使用设备 ID 时，请先配置中继服务器。"}
             </div>
             <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
               {hasServer ? (
@@ -676,11 +732,11 @@ export function DevicesView({
                 </button>
               ) : (
                 <>
-                  <button className="btn btn-primary" onClick={onOpenSettingsTab}>
-                    去配置服务器
+                  <button className="btn btn-primary" onClick={onAddLan}>
+                    <Plus size={14} /> 添加局域网设备
                   </button>
-                  <button className="btn" onClick={onAddDevice}>
-                    添加设备
+                  <button className="btn" onClick={onOpenSettingsTab}>
+                    配置服务器
                   </button>
                 </>
               )}
@@ -702,7 +758,7 @@ export function DevicesView({
             {showGroupedSections
               ? groupedSections.map((sec) => {
                   const isCollapsed = Boolean(collapsedGroups[sec.key]);
-                  const secOnline = sec.items.filter((d) => snap.online[d.peer_id]).length;
+                  const secOnline = sec.items.filter((d) => knownOnline(d, snap)).length;
                   return (
                     <div key={sec.key}>
                       <button

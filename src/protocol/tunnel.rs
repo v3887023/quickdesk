@@ -74,9 +74,9 @@ impl FramedPeerStream {
         &mut self,
         wait: Duration,
     ) -> Result<Option<M>> {
-        let next_item = timeout(wait, self.framed.next())
-            .await
-            .map_err(|_| anyhow!("读取服务端/远端响应超时"))?;
+        let next_item = timeout(wait, self.framed.next()).await.map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "读取服务端/远端响应超时")
+        })?;
         match next_item {
             Some(Ok(mut bytes)) => {
                 if let Some(enc) = self.encrypt.as_mut() {
@@ -85,7 +85,7 @@ impl FramedPeerStream {
                 let decoded = M::decode(&bytes[..])?;
                 Ok(Some(decoded))
             }
-            Some(Err(e)) => Err(anyhow!("连接异常关闭: {}", e)),
+            Some(Err(e)) => Err(anyhow::Error::new(e).context("连接异常关闭")),
             None => Ok(None),
         }
     }
@@ -186,13 +186,23 @@ async fn recv_non_kx(stream: &mut FramedPeerStream, wait: Duration) -> Result<Re
                 Some(rendezvous_message::Union::KeyExchange(_)) => continue,
                 _ => return Ok(msg),
             },
-            None => bail!("服务器主动断开了连接"),
+            None => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "服务器主动断开了连接",
+                )
+                .into())
+            }
         }
     }
     bail!("未收到有效信令响应")
 }
 
-fn extract_peer_ed25519_pk(ph_pk: &[u8], rs_pk: &[u8; 32], peer_id: &str) -> Result<Option<[u8; 32]>> {
+fn extract_peer_ed25519_pk(
+    ph_pk: &[u8],
+    rs_pk: &[u8; 32],
+    peer_id: &str,
+) -> Result<Option<[u8; 32]>> {
     if ph_pk.is_empty() {
         return Ok(None);
     }
@@ -200,7 +210,11 @@ fn extract_peer_ed25519_pk(ph_pk: &[u8], rs_pk: &[u8; 32], peer_id: &str) -> Res
     if let Ok(raw) = verify_ed25519_signed(ph_pk, rs_pk) {
         if let Ok(id_pk) = IdPk::decode(raw) {
             if !id_pk.id.is_empty() && id_pk.id != peer_id {
-                bail!("服务器返回的设备 ID ({}) 与目标 ({}) 不一致", id_pk.id, peer_id);
+                bail!(
+                    "服务器返回的设备 ID ({}) 与目标 ({}) 不一致",
+                    id_pk.id,
+                    peer_id
+                );
             }
             if id_pk.pk.len() == 32 {
                 let mut arr = [0u8; 32];
@@ -241,6 +255,7 @@ pub struct PairSuccess {
 }
 
 async fn establish_encrypted_peer(
+    span: &crate::diagnostics::Span,
     server: &ServerConfig,
     peer_id: &str,
     force_relay: bool,
@@ -249,10 +264,17 @@ async fn establish_encrypted_peer(
     let id_addr = ensure_port(&server.id_server, RENDEZVOUS_PORT);
     let rs_pk = decode_server_pubkey(&server.key)?;
 
+    span.mark("signal_connect");
     // 1. PunchHoleRequest to hbbs
     let punch_tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(&id_addr))
         .await
-        .map_err(|_| anyhow!("连接信令服务器 {} 超时", id_addr))??;
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("连接信令服务器 {} 超时", id_addr),
+            )
+        })??;
+    span.mark("signal_connected");
     let mut punch_stream = FramedPeerStream::new(punch_tcp);
 
     let req = RendezvousMessage {
@@ -317,11 +339,14 @@ async fn establish_encrypted_peer(
     if !force_relay && !ph.socket_addr.is_empty() {
         let direct_addr = AddrMangle::decode(&ph.socket_addr);
         if !direct_addr.ip().is_unspecified() && direct_addr.port() != 0 {
-            if let Ok(Ok(tcp)) =
-                timeout(P2P_CONNECT_TIMEOUT, TcpStream::connect(direct_addr)).await
-            {
-                peer_stream = Some(FramedPeerStream::new(tcp));
-                mode_label = "P2P直连";
+            span.mark("direct_connect");
+            match timeout(P2P_CONNECT_TIMEOUT, TcpStream::connect(direct_addr)).await {
+                Ok(Err(e)) => span.io("direct_error", &e),
+                Err(_) => span.mark("direct_timeout"),
+                Ok(Ok(tcp)) => {
+                    peer_stream = Some(FramedPeerStream::new(tcp));
+                    mode_label = "P2P直连";
+                }
             }
         }
     }
@@ -336,9 +361,10 @@ async fn establish_encrypted_peer(
         };
 
         let uuid = Uuid::new_v4().to_string();
+        span.relay(&uuid);
         let req_relay_tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(&id_addr))
             .await
-            .map_err(|_| anyhow!("请求中继连接超时"))??;
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "请求中继连接超时"))??;
         let mut req_relay_stream = FramedPeerStream::new(req_relay_tcp);
 
         req_relay_stream
@@ -372,9 +398,16 @@ async fn establish_encrypted_peer(
         };
 
         let relay_addr = ensure_port(&final_relay_host, RELAY_PORT);
+        span.mark("relay_connect");
         let relay_tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(&relay_addr))
             .await
-            .map_err(|_| anyhow!("连接中继服务器 {} 超时", relay_addr))??;
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("连接中继服务器 {} 超时", relay_addr),
+                )
+            })??;
+        span.mark("relay_connected");
         let mut relay_stream = FramedPeerStream::new(relay_tcp);
         relay_stream
             .send_proto(&RendezvousMessage {
@@ -396,11 +429,15 @@ async fn establish_encrypted_peer(
 
     let mut stream = peer_stream.unwrap();
 
+    span.mark("handshake");
     // 3. Peer cryptographic handshake (SignedId -> PublicKey)
     let first_msg = stream
         .recv_proto::<Message>(CONNECT_TIMEOUT)
         .await?
-        .ok_or_else(|| anyhow!("远端在握手阶段断开了连接"))?;
+        .ok_or_else(|| {
+            span.mark("setup_peer_eof");
+            anyhow!("远端在握手阶段断开了连接")
+        })?;
 
     let signed_id = match first_msg.union {
         Some(message::Union::SignedId(s)) => s,
@@ -464,8 +501,14 @@ pub async fn pair_with_host(
     pair_code: &str,
     force_relay: bool,
 ) -> Result<PairSuccess> {
-    let (mut stream, peer_ed25519_pk, _) =
-        establish_encrypted_peer(server, peer_id, force_relay, None).await?;
+    let (mut stream, peer_ed25519_pk, _) = establish_encrypted_peer(
+        &crate::diagnostics::Span::new("pair"),
+        server,
+        peer_id,
+        force_relay,
+        None,
+    )
+    .await?;
     let client_pk = ed25519_pubkey_from_secret(&client_sk);
 
     loop {
@@ -529,12 +572,12 @@ pub async fn pair_with_host(
 }
 
 pub async fn connect_port_forward(
+    span: &crate::diagnostics::Span,
     server: &ServerConfig,
     my_id: &str,
     peer_id: &str,
     auth: &PeerAuth,
-    remote_host: &str,
-    remote_port: i32,
+    (remote_host, remote_port): (&str, i32),
     force_relay: bool,
 ) -> Result<(TcpStream, Vec<u8>, &'static str)> {
     let expected_peer_pk = match auth {
@@ -545,13 +588,17 @@ pub async fn connect_port_forward(
     };
 
     let (mut stream, _, mode_label) =
-        establish_encrypted_peer(server, peer_id, force_relay, expected_peer_pk).await?;
+        establish_encrypted_peer(span, server, peer_id, force_relay, expected_peer_pk).await?;
+    span.mark("authenticate");
 
     loop {
         let msg = stream
             .recv_proto::<Message>(CONNECT_TIMEOUT)
             .await?
-            .ok_or_else(|| anyhow!("远端在认证阶段断开了连接"))?;
+            .ok_or_else(|| {
+                span.mark("setup_peer_eof");
+                anyhow!("远端在认证阶段断开了连接")
+            })?;
 
         match msg.union {
             Some(message::Union::TestDelay(td)) => {
@@ -616,6 +663,30 @@ pub async fn connect_port_forward(
     }
 }
 
+fn temporary_io(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::*;
+    error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            ConnectionAborted
+                | ConnectionRefused
+                | ConnectionReset
+                | BrokenPipe
+                | UnexpectedEof
+                | TimedOut
+                | NotConnected
+                | NetworkDown
+                | NetworkUnreachable
+                | HostUnreachable
+        )
+    })
+}
+
+pub enum ForwardEvent {
+    Connected(&'static str),
+    Failed { message: String, transient: bool },
+}
+
 pub async fn start_local_forwarder(
     server: ServerConfig,
     my_id: String,
@@ -627,8 +698,9 @@ pub async fn start_local_forwarder(
     local_port: u16,
     force_relay: bool,
     cancel: CancellationToken,
-    on_event: impl Fn(String, bool, Option<String>) + Send + Sync + 'static,
+    on_event: impl Fn(ForwardEvent) + Send + Sync + 'static,
 ) -> Result<u16> {
+    let listener_span = crate::diagnostics::Span::new("listener");
     let bind_host = if bind_ip.trim().is_empty() {
         "127.0.0.1".to_string()
     } else {
@@ -650,18 +722,23 @@ pub async fn start_local_forwarder(
         }
     };
     let bound_port = listener.local_addr()?.port();
+    listener_span.event("listening", &[("local_port", bound_port as i64)]);
     let on_event = std::sync::Arc::new(on_event);
 
     tokio::spawn(async move {
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => {
+                    listener_span.mark("cancelled");
                     break;
                 }
                 res = listener.accept() => {
-                    let Ok((mut local_tcp, _)) = res else {
-                        break;
+                    let (mut local_tcp, _) = match res {
+                        Ok(pair) => pair,
+                        Err(e) => {listener_span.io("accept_error",&e);break;}
                     };
+                    let span=crate::diagnostics::Span::new("controller");
+                    span.event("accepted",&[("local_port",bound_port as i64),("listener",listener_span.id() as i64)]);
                     let _ = local_tcp.set_nodelay(true);
                     let server = server.clone();
                     let my_id = my_id.clone();
@@ -673,30 +750,36 @@ pub async fn start_local_forwarder(
 
                     tokio::spawn(async move {
                         match connect_port_forward(
+                            &span,
                             &server,
                             &my_id,
                             &peer_id,
                             &auth,
-                            &remote_host,
-                            remote_port,
+                            (&remote_host, remote_port),
                             force_relay,
                         )
                         .await
                         {
                             Ok((mut remote_tcp, leftover, mode)) => {
-                                on_event(format!("已连接 ({})", mode), true, Some(mode.to_string()));
+                                span.mark(if mode=="中继" {"relay_ready"} else {"direct_ready"});
+                                on_event(ForwardEvent::Connected(mode));
                                 if !leftover.is_empty() {
-                                    if local_tcp.write_all(&leftover).await.is_err() {
+                                    span.event("prefetched",&[("bytes",leftover.len() as i64)]);
+                                    if let Err(e)=local_tcp.write_all(&leftover).await {
+                                        span.io("local_write_error",&e);
                                         return;
                                     }
                                 }
-                                tokio::select! {
-                                    _ = child_cancel.cancelled() => {}
-                                    _ = tokio::io::copy_bidirectional_with_sizes(&mut local_tcp, &mut remote_tcp, 64 * 1024, 64 * 1024) => {}
-                                }
+                                super::forward::copy(&mut local_tcp, &mut remote_tcp, &child_cancel, &span).await;
                             }
                             Err(e) => {
-                                on_event(format!("连接失败: {}", e), false, None);
+                                span.error("setup_error",&e);
+                                span.event("retry_policy",&[("transient",temporary_io(&e) as i64)]);
+                                // 不根据对端的文本决定是否重试，拒绝、证书或配对错误必须立即结束。
+                                on_event(ForwardEvent::Failed {
+                                    transient: temporary_io(&e),
+                                    message: format!("连接失败: {}", e),
+                                });
                             }
                         }
                     });
@@ -711,6 +794,16 @@ pub async fn start_local_forwarder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_retry_recognized_transport_errors() {
+        assert!(temporary_io(
+            &anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+                .context("relay")
+        ));
+        assert!(!temporary_io(&anyhow!("连接超时")));
+        assert!(!temporary_io(&anyhow!("未配对或认证失败")));
+    }
 
     #[test]
     fn test_online_states_msb_bit_order() {

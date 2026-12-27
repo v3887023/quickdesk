@@ -1,0 +1,80 @@
+use anyhow::Result;
+use std::path::PathBuf;
+
+pub enum Component {
+    Rdp,
+    #[cfg(all(windows, any(feature = "dev-instance", feature = "desktop-release")))]
+    QuickView,
+}
+
+pub fn executable(component: Component) -> Result<PathBuf> {
+    let relative = match component {
+        Component::Rdp => "quickrdp.exe",
+        #[cfg(all(windows, any(feature = "dev-instance", feature = "desktop-release")))]
+        Component::QuickView => "QuickViewCursor.exe",
+    };
+    #[cfg(all(windows, feature = "desktop-release", not(feature = "dev-instance")))]
+    {
+        let bytes: &[u8] = match component {
+            Component::Rdp => include_bytes!(env!("QUICKDESK_PACKAGED_RDP")),
+            Component::QuickView => include_bytes!(env!("QUICKDESK_PACKAGED_QUICKVIEW")),
+        };
+        embedded::materialize(relative, bytes)
+    }
+    #[cfg(not(all(windows, feature = "desktop-release", not(feature = "dev-instance"))))]
+    {
+        Ok(std::env::current_exe()?.with_file_name("").join(relative))
+    }
+}
+
+#[cfg(all(windows, feature = "desktop-release", not(feature = "dev-instance")))]
+mod embedded {
+    use anyhow::{ensure, Context, Result};
+    use sha2::{Digest, Sha256};
+    use std::{fs, io::Write, path::PathBuf, sync::Mutex};
+
+    static EXTRACT: Mutex<()> = Mutex::new(());
+
+    pub fn materialize(relative: &str, bytes: &[u8]) -> Result<PathBuf> {
+        let _guard = EXTRACT.lock().expect("desktop component extraction lock");
+        let digest = Sha256::digest(bytes);
+        let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("找不到组件目录")?)
+            .join("QuickDesk")
+            .join("components")
+            .join(format!("{digest:x}"));
+        let path = base.join(relative);
+        if path.exists() {
+            verify(&path, digest.as_slice())?;
+            return Ok(path);
+        }
+        fs::create_dir_all(path.parent().context("无效的组件目录")?)?;
+        let stage = path.with_extension(format!("{}.tmp", std::process::id()));
+        {
+            let mut output = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&stage)?;
+            output.write_all(bytes)?;
+            output.sync_all()?;
+        }
+        if let Err(error) = fs::rename(&stage, &path) {
+            let _ = fs::remove_file(stage);
+            if !path.is_file() {
+                return Err(error).context("无法安装桌面组件");
+            }
+            verify(&path, digest.as_slice())?;
+        }
+        Ok(path)
+    }
+
+    fn verify(path: &std::path::Path, expected: &[u8]) -> Result<()> {
+        let mut file = fs::File::open(path)?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash)?;
+        ensure!(
+            hash.finalize().as_slice() == expected,
+            "桌面组件完整性校验失败"
+        );
+        Ok(())
+    }
+}

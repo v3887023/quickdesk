@@ -78,6 +78,12 @@ pub struct DeviceConfig {
     pub local_port: u16,
     #[serde(default)]
     pub force_relay: bool,
+    #[serde(default)]
+    pub rdp_client: crate::rdp::Client,
+    #[serde(default)]
+    pub rdp_username: String,
+    #[serde(default)]
+    pub rdp_domain: String,
     #[serde(default = "default_rdp_preset")]
     pub rdp_preset: String,
     #[serde(default)]
@@ -180,6 +186,12 @@ pub struct AppConfig {
     pub rdp_audio_mode: u8,
     #[serde(default = "default_true")]
     pub rdp_redirect_clipboard: bool,
+    /// 保留远端系统动画（仅 QuickRDP 生效；默认沿用原性能标志）。
+    #[serde(default)]
+    pub rdp_keep_animations: bool,
+    #[cfg(all(windows, feature = "tauri-workspace"))]
+    #[serde(default,skip_serializing_if="serde_json::Value::is_null")]
+    pub workspace_shortcuts:serde_json::Value,
     #[serde(default = "default_theme")]
     pub theme: String,
     #[serde(default)]
@@ -245,7 +257,7 @@ impl Default for AppConfig {
             rustdesk_exe_path: detect_rustdesk_exe().unwrap_or_default(),
             host: HostConfig::default(),
             devices: Vec::new(),
-            minimize_to_tray: true,
+            minimize_to_tray: !crate::edition::DEV,
             auto_refresh_online: true,
             auto_check_update: true,
             update_mirror_mode: default_update_mirror_mode(),
@@ -253,6 +265,9 @@ impl Default for AppConfig {
             hide_rdp_bar: false,
             rdp_audio_mode: 0,
             rdp_redirect_clipboard: true,
+            rdp_keep_animations: false,
+            #[cfg(all(windows, feature = "tauri-workspace"))]
+            workspace_shortcuts:serde_json::Value::Null,
             theme: default_theme(),
             groups: Vec::new(),
             window_width: 0,
@@ -275,15 +290,15 @@ pub fn decode_key_32(b64: &str) -> Result<[u8; 32]> {
 pub fn config_file_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            return dir.join("quickdesk.json");
+            return dir.join(crate::edition::CONFIG_FILE);
         }
     }
-    PathBuf::from("quickdesk.json")
+    PathBuf::from(crate::edition::CONFIG_FILE)
 }
 
 pub fn load_config() -> AppConfig {
     let path = config_file_path();
-    let mut dirty = false;
+    let mut dirty = crate::edition::DEV && !path.exists();
     let mut cfg = if let Ok(text) = std::fs::read_to_string(&path) {
         serde_json::from_str::<AppConfig>(&text).unwrap_or_default()
     } else {
@@ -321,6 +336,11 @@ pub fn load_config() -> AppConfig {
         if let Some(detected) = detect_rustdesk_exe() {
             cfg.rustdesk_exe_path = detected;
         }
+    }
+    if crate::edition::DEV {
+        dirty |= cfg.host.enabled || cfg.auto_check_update;
+        cfg.host.enabled = false;
+        cfg.auto_check_update = false;
     }
     if dirty {
         let _ = save_config(&cfg);
@@ -631,6 +651,9 @@ key = "abc\"def\\ghi"
         assert_eq!(cfg.devices[0].rdp_width, 0);
         assert_eq!(cfg.devices[0].rdp_height, 0);
         assert!(cfg.devices[0].rdp_fullscreen);
+        assert_eq!(cfg.devices[0].rdp_client, crate::rdp::Client::Mstsc);
+        assert!(cfg.devices[0].rdp_username.is_empty());
+        assert!(cfg.devices[0].rdp_domain.is_empty());
     }
 
     #[test]

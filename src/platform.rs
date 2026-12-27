@@ -126,6 +126,9 @@ mod win_impl {
     }
 
     pub fn apply_mstsc_options(opts: super::RdpClientOptions) -> Result<()> {
+        if crate::edition::DEV {
+            return Ok(());
+        }
         let dir = resolve_documents_dir();
         if !dir.exists() {
             std::fs::create_dir_all(&dir)?;

@@ -1,8 +1,21 @@
 [package]
 name = "quickdesk"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 description = "Lightweight RustDesk-compatible TCP tunnel & remote desktop launcher"
+
+[features]
+default = ["tauri-workspace"]
+desktop-release = ["tauri-workspace"]
+# Explicit opt-in, unrelated to debug assertions or the executable filename.
+dev-instance = ["tauri-workspace"]
+tauri-workspace = [
+    "windows-sys/Win32_Graphics_Gdi",
+    "windows-sys/Win32_UI_HiDpi",
+    "windows-sys/Win32_UI_Input_KeyboardAndMouse",
+    "windows-sys/Win32_UI_Shell",
+    "windows-sys/Win32_UI_WindowsAndMessaging",
+]
 
 [profile.release]
 opt-level = "z"
@@ -20,6 +33,7 @@ tokio-util = { version = "0.7", features = ["codec"] }
 bytes = "1"
 futures-util = { version = "0.3", features = ["sink"] }
 anyhow = "1"
+zeroize = "1"
 uuid = { version = "1", features = ["v4"] }
 prost = "0.13"
 
@@ -34,9 +48,12 @@ base64 = "0.22"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+time = { version = "0.3", features = ["formatting"] }
 
 tauri = { version = "2", default-features = false, features = ["wry", "common-controls-v6", "dynamic-acl", "tray-icon", "custom-protocol"] }
 tauri-plugin-single-instance = "2"
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
 windows-sys = { version = "0.59", features = ["Win32_System_Registry", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Networking_WinInet"] }

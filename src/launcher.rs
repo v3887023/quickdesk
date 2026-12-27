@@ -6,7 +6,7 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{decode_key_32, device_loopback_ip, AppConfig, DeviceConfig};
-use crate::protocol::tunnel::{start_local_forwarder, PeerAuth};
+use crate::protocol::tunnel::{start_local_forwarder, ForwardEvent, PeerAuth};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnPhase {
@@ -19,36 +19,15 @@ pub struct ActiveTunnel {
     pub cancel: CancellationToken,
 }
 
-pub type TunnelMap = Arc<Mutex<HashMap<String, ActiveTunnel>>>;
+pub type TunnelMap = Arc<Mutex<HashMap<String, Arc<ActiveTunnel>>>>;
+pub type Notify = Arc<dyn Fn(String, String, ConnPhase, Option<String>) + Send + Sync>;
 
-pub async fn launch_device(
-    cfg: AppConfig,
-    device: DeviceConfig,
-    tunnels: TunnelMap,
-    notify: Arc<dyn Fn(String, String, ConnPhase, Option<String>) + Send + Sync>,
-) -> Result<()> {
-    let dev_id = device.id.clone();
-
-    if device.mode == "rustdesk" {
-        let exe = cfg.rustdesk_exe_path.trim();
-        if exe.is_empty() || !std::path::Path::new(exe).exists() {
-            bail!("未找到 RustDesk.exe，请在「服务器设置」中指定 RustDesk 客户端路径");
-        }
-        notify(
-            dev_id.clone(),
-            "正在呼起原版 RustDesk...".to_string(),
-            ConnPhase::Idle,
-            None,
-        );
-        Command::new(exe)
-            .arg("--connect")
-            .arg(device.peer_id.trim())
-            .spawn()
-            .map_err(|e| anyhow!("启动 RustDesk 失败: {}", e))?;
-        notify(dev_id, "已通过 RustDesk 启动".to_string(), ConnPhase::Idle, None);
-        return Ok(());
-    }
-
+pub async fn forward_device(
+    cfg: &AppConfig,
+    device: &DeviceConfig,
+    cancel: CancellationToken,
+    on_event: impl Fn(ForwardEvent) + Send + Sync + 'static,
+) -> Result<(String, u16)> {
     if cfg.server.id_server.trim().is_empty() || cfg.server.key.trim().is_empty() {
         bail!("请先在「服务器设置」中填写或导入服务器配置");
     }
@@ -69,38 +48,13 @@ pub async fn launch_device(
         PeerAuth::Password(device.password.clone())
     };
 
-    {
-        let mut map = tunnels.lock().unwrap();
-        if let Some(prev) = map.remove(&dev_id) {
-            prev.cancel.cancel();
-        }
-    }
-
-    let cancel = CancellationToken::new();
-    {
-        let mut map = tunnels.lock().unwrap();
-        map.insert(
-            dev_id.clone(),
-            ActiveTunnel {
-                cancel: cancel.clone(),
-            },
-        );
-    }
-
     let bind_ip = if device.mode == "rdp" {
         device_loopback_ip(device.peer_id.trim())
     } else {
         "127.0.0.1".to_string()
     };
 
-    let ever_connected = Arc::new(AtomicBool::new(false));
-    let had_error = Arc::new(AtomicBool::new(false));
-    let notify_fwd = notify.clone();
-    let dev_id_fwd = dev_id.clone();
-    let cancel_fwd = cancel.clone();
-    let ever_fwd = ever_connected.clone();
-    let err_fwd = had_error.clone();
-    let bound_port = match start_local_forwarder(
+    let bound_port = start_local_forwarder(
         cfg.server.clone(),
         cfg.my_id.clone(),
         device.peer_id.trim().to_string(),
@@ -112,25 +66,82 @@ pub async fn launch_device(
         },
         device.remote_port,
         bind_ip.clone(),
-        device.local_port,
+        crate::edition::local_port(device.local_port),
         device.force_relay,
         cancel.clone(),
-        move |status, ok, mode| {
-            if ok {
+        on_event,
+    )
+    .await?;
+    Ok((bind_ip, bound_port))
+}
+
+pub async fn launch_device(
+    cfg: AppConfig,
+    device: DeviceConfig,
+    tunnels: TunnelMap,
+    notify: Notify,
+) -> Result<()> {
+    let dev_id = device.id.clone();
+
+    if device.mode == "rustdesk" {
+        let exe = cfg.rustdesk_exe_path.trim();
+        if exe.is_empty() || !std::path::Path::new(exe).exists() {
+            bail!("未找到 RustDesk.exe，请在「服务器设置」中指定 RustDesk 客户端路径");
+        }
+        notify(
+            dev_id.clone(),
+            "正在呼起原版 RustDesk...".to_string(),
+            ConnPhase::Idle,
+            None,
+        );
+        Command::new(exe)
+            .arg("--connect")
+            .arg(device.peer_id.trim())
+            .spawn()
+            .map_err(|e| anyhow!("启动 RustDesk 失败: {}", e))?;
+        notify(
+            dev_id,
+            "已通过 RustDesk 启动".to_string(),
+            ConnPhase::Idle,
+            None,
+        );
+        return Ok(());
+    }
+
+    let cancel = CancellationToken::new();
+    if let Some(prev) = tunnels.lock().unwrap().insert(
+        dev_id.clone(),
+        Arc::new(ActiveTunnel {
+            cancel: cancel.clone(),
+        }),
+    ) {
+        prev.cancel.cancel();
+    }
+    let ever_connected = Arc::new(AtomicBool::new(false));
+    let had_error = Arc::new(AtomicBool::new(false));
+    let notify_fwd = notify.clone();
+    let dev_id_fwd = dev_id.clone();
+    let cancel_fwd = cancel.clone();
+    let ever_fwd = ever_connected.clone();
+    let err_fwd = had_error.clone();
+    let bound_port = match forward_device(&cfg, &device, cancel.clone(), move |event| {
+        match event {
+            ForwardEvent::Connected(mode) => {
                 ever_fwd.store(true, Ordering::SeqCst);
-                notify_fwd(dev_id_fwd.clone(), status, ConnPhase::Connected, mode);
-            } else {
+                notify_fwd(dev_id_fwd.clone(), format!("已连接 ({mode})"), ConnPhase::Connected, Some(mode.into()));
+            }
+            ForwardEvent::Failed { message, .. } => {
                 err_fwd.store(true, Ordering::SeqCst);
-                notify_fwd(dev_id_fwd.clone(), status, ConnPhase::Idle, None);
+                notify_fwd(dev_id_fwd.clone(), message, ConnPhase::Idle, None);
                 if !ever_fwd.load(Ordering::SeqCst) {
                     cancel_fwd.cancel();
                 }
             }
-        },
-    )
+        }
+    })
     .await
     {
-        Ok(p) => p,
+        Ok((_, p)) => p,
         Err(e) => {
             cancel.cancel();
             tunnels.lock().unwrap().remove(&dev_id);
@@ -143,62 +154,7 @@ pub async fn launch_device(
         tunnels.lock().unwrap().remove(dev_id);
     };
 
-    if device.mode == "rdp" {
-        notify(
-            dev_id.clone(),
-            "正在连接远端...".to_string(),
-            ConnPhase::Connecting,
-            None,
-        );
-
-        let _ = crate::platform::apply_mstsc_options(crate::platform::RdpClientOptions {
-            hide_bar: cfg.hide_rdp_bar,
-            audio_mode: cfg.rdp_audio_mode,
-            redirect_clipboard: cfg.rdp_redirect_clipboard,
-        });
-        let mstsc_bin = if std::path::Path::new(r"C:\Windows\System32\mstsc.exe").exists() {
-            r"C:\Windows\System32\mstsc.exe"
-        } else {
-            "mstsc.exe"
-        };
-        let mstsc_args = build_mstsc_args(&bind_ip, bound_port, &device);
-        let mut cmd = Command::new(mstsc_bin);
-        for a in &mstsc_args {
-            cmd.arg(a);
-        }
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                cleanup_on_err(&cancel, &tunnels, &dev_id);
-                bail!("启动 mstsc.exe 失败: {}", e);
-            }
-        };
-
-        let cancel_wait = cancel.clone();
-        let tunnels_wait = tunnels.clone();
-        let dev_id_wait = dev_id.clone();
-        let notify_wait = notify.clone();
-        let err_wait = had_error.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = child.wait() => {
-                    cancel_wait.cancel();
-                }
-                _ = cancel_wait.cancelled() => {
-                    let _ = child.kill().await;
-                }
-            }
-            tunnels_wait.lock().unwrap().remove(&dev_id_wait);
-            if !err_wait.load(Ordering::SeqCst) {
-                notify_wait(
-                    dev_id_wait,
-                    "已断开（隧道已自动关闭）".to_string(),
-                    ConnPhase::Idle,
-                    None,
-                );
-            }
-        });
-    } else if !device.custom_cmd.trim().is_empty() {
+    if !device.custom_cmd.trim().is_empty() {
         let cmd_str = device
             .custom_cmd
             .replace("{port}", &bound_port.to_string())
@@ -518,97 +474,4 @@ if (Test-Path $ws) {
     } else {
         "已恢复默认 30 FPS（重新连接后生效）".to_string()
     })
-}
-
-pub fn build_mstsc_args(bind_ip: &str, bound_port: u16, device: &DeviceConfig) -> Vec<String> {
-    let mut args = vec![format!("/v:{}:{}", bind_ip, bound_port)];
-    match device.rdp_preset.as_str() {
-        "4k_fullscreen" => {
-            args.push("/w:3840".to_string());
-            args.push("/h:2160".to_string());
-            args.push("/f".to_string());
-        }
-        "2k_fullscreen" | "2k_window" => {
-            args.push("/w:2560".to_string());
-            args.push("/h:1440".to_string());
-            args.push("/f".to_string());
-        }
-        "1080p_fullscreen" | "1080p_window" => {
-            args.push("/w:1920".to_string());
-            args.push("/h:1080".to_string());
-            args.push("/f".to_string());
-        }
-        "multimon" => {
-            args.push("/multimon".to_string());
-        }
-        "custom" => {
-            if device.rdp_width >= 640 && device.rdp_height >= 480 {
-                args.push(format!("/w:{}", device.rdp_width));
-                args.push(format!("/h:{}", device.rdp_height));
-            }
-            args.push("/f".to_string());
-        }
-        _ => {
-            args.push("/f".to_string());
-        }
-    }
-    args
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_dev(preset: &str, w: u32, h: u32, fs: bool) -> DeviceConfig {
-        DeviceConfig {
-            id: "d1".to_string(),
-            name: "Test".to_string(),
-            os: "windows".to_string(),
-            mode: "rdp".to_string(),
-            peer_id: "123456789".to_string(),
-            auth_mode: "trusted_key".to_string(),
-            peer_pk_b64: String::new(),
-            password: String::new(),
-            remote_host: "127.0.0.1".to_string(),
-            remote_port: 3389,
-            local_port: 13389,
-            force_relay: false,
-            rdp_preset: preset.to_string(),
-            rdp_width: w,
-            rdp_height: h,
-            rdp_fullscreen: fs,
-            custom_cmd: String::new(),
-            pinned: false,
-            group: String::new(),
-            last_connected_ts: 0,
-        }
-    }
-
-    #[test]
-    fn test_build_mstsc_args_presets_and_custom() {
-        assert_eq!(
-            build_mstsc_args("127.0.0.1", 13389, &sample_dev("4k_fullscreen", 0, 0, true)),
-            vec!["/v:127.0.0.1:13389", "/w:3840", "/h:2160", "/f"]
-        );
-        assert_eq!(
-            build_mstsc_args("127.0.0.1", 13389, &sample_dev("2k_window", 0, 0, false)),
-            vec!["/v:127.0.0.1:13389", "/w:2560", "/h:1440", "/f"]
-        );
-        assert_eq!(
-            build_mstsc_args("127.0.0.1", 13389, &sample_dev("custom", 3440, 1440, false)),
-            vec!["/v:127.0.0.1:13389", "/w:3440", "/h:1440", "/f"]
-        );
-        assert_eq!(
-            build_mstsc_args("127.0.0.1", 13389, &sample_dev("custom", 3840, 1600, true)),
-            vec!["/v:127.0.0.1:13389", "/w:3840", "/h:1600", "/f"]
-        );
-        assert_eq!(
-            build_mstsc_args("127.0.0.1", 13389, &sample_dev("fullscreen_auto", 0, 0, true)),
-            vec!["/v:127.0.0.1:13389", "/f"]
-        );
-        assert_eq!(
-            build_mstsc_args("127.0.0.1", 13389, &sample_dev("multimon", 0, 0, true)),
-            vec!["/v:127.0.0.1:13389", "/multimon"]
-        );
-    }
 }

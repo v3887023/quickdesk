@@ -60,7 +60,7 @@ impl HostRuntimeState {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct HostSessionInfo {
     pub session_id: u64,
     pub client_name: String,
@@ -68,6 +68,7 @@ pub struct HostSessionInfo {
     pub started_ts: u64,
 }
 
+#[derive(Clone)]
 pub struct HostCallbacks {
     pub on_status: Arc<dyn Fn(bool, String) + Send + Sync>,
     pub on_paired: Arc<dyn Fn(TrustedClient) + Send + Sync>,
@@ -83,6 +84,25 @@ pub async fn run_host_agent(
     cancel: CancellationToken,
     callbacks: HostCallbacks,
 ) -> Result<()> {
+    register_once(
+        server,
+        shared,
+        cancel,
+        callbacks,
+        super::registration::HEARTBEAT,
+    )
+    .await
+}
+
+pub(super) async fn register_once(
+    server: ServerConfig,
+    shared: Arc<Mutex<HostRuntimeState>>,
+    cancel: CancellationToken,
+    callbacks: HostCallbacks,
+    period: Duration,
+) -> Result<()> {
+    let signal = crate::diagnostics::Span::new("signal");
+    signal.mark("resolve");
     if server.id_server.trim().is_empty() || server.key.trim().is_empty() {
         bail!("未配置服务器地址或 Key");
     }
@@ -101,10 +121,14 @@ pub async fn run_host_agent(
     let udp = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
     (callbacks.on_status)(false, format!("正在向 {} 注册被控端...", server.id_server));
 
+    signal.mark("register");
+    let mut sent = tokio::time::Instant::now();
     // Initial RegisterPeer
     send_register_peer(&udp, hbbs_addr, &shared).await?;
 
-    let mut heartbeat = tokio::time::interval(Duration::from_secs(18));
+    let mut heartbeat = tokio::time::interval(period);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut confirmed = tokio::time::Instant::now();
     heartbeat.tick().await; // consume immediate tick
     let mut recv_buf = vec![0u8; 65536];
 
@@ -115,29 +139,37 @@ pub async fn run_host_agent(
                 break;
             }
             _ = heartbeat.tick() => {
-                if let Err(e) = send_register_peer(&udp, hbbs_addr, &shared).await {
-                    (callbacks.on_status)(false, format!("心跳注册失败: {}", e));
+                signal.event("heartbeat", &[("since_confirm_ms",confirmed.elapsed().as_millis() as i64)]);
+                if confirmed.elapsed() >= period * 3 {
+                    signal.mark("confirmation_timeout");
+                    bail!("信令注册确认超时");
                 }
+                sent = tokio::time::Instant::now();
+                send_register_peer(&udp, hbbs_addr, &shared).await.context("心跳注册失败")?;
             }
             recv_res = udp.recv_from(&mut recv_buf) => {
-                let Ok((n, from)) = recv_res else {
-                    continue;
-                };
+                let (n, from) = recv_res.context("接收信令失败")?;
+                if from != hbbs_addr { continue; }
                 let Ok(msg) = RendezvousMessage::decode(&recv_buf[..n]) else {
                     continue;
                 };
                 match msg.union {
                     Some(rendezvous_message::Union::RegisterPeerResponse(rpr)) => {
                         if rpr.request_pk {
-                            let _ = send_register_pk(&udp, from, &shared).await;
+                            send_register_pk(&udp, from, &shared).await?;
                         } else {
+                            confirmed = tokio::time::Instant::now();
+                            signal.event("confirmed", &[("since_send_ms",sent.elapsed().as_millis() as i64)]);
                             (callbacks.on_status)(true, format!("已在线 · 注册到 {}", server.id_server));
                         }
                     }
                     Some(rendezvous_message::Union::RegisterPkResponse(rpk)) => {
                         if rpk.result == 0 {
+                            confirmed = tokio::time::Instant::now();
+                            signal.event("confirmed", &[("since_send_ms",sent.elapsed().as_millis() as i64)]);
                             (callbacks.on_status)(true, format!("已在线 · 注册到 {}", server.id_server));
                         } else {
+                            signal.event("registration_rejected", &[("code", rpk.result as i64)]);
                             (callbacks.on_status)(false, format!("公钥注册失败 (code={})", rpk.result));
                         }
                     }
@@ -234,9 +266,13 @@ pub async fn run_host_agent(
                                 feedback: 0,
                             })),
                         };
+                        let span = crate::diagnostics::Span::new("host");
+                        span.relay(&rr.uuid);
+                        let response = span.clone();
                         let on_log_rr = callbacks.on_log.clone();
                         tokio::spawn(async move {
                             if let Err(e) = send_hbbs_tcp_msg(hbbs_tcp_addr, &reply).await {
+                                response.error("signal_reply_error",&e);
                                 (on_log_rr)(format!("发送 RelayResponse 失败: {}", e));
                             }
                         });
@@ -246,23 +282,21 @@ pub async fn run_host_agent(
                         let shared_c = shared.clone();
                         let uuid_c = rr.uuid.clone();
                         let cancel_c = cancel.clone();
-                        let on_paired = callbacks.on_paired.clone();
-                        let on_log = callbacks.on_log.clone();
-                        let on_session_change = callbacks.on_session_change.clone();
+                        let session_callbacks = callbacks.clone();
                         tokio::spawn(async move {
                             if let Err(e) = handle_incoming_relay(
+                                &span,
                                 server_c,
                                 relay_host,
                                 uuid_c,
                                 shared_c,
                                 cancel_c,
-                                on_paired,
-                                on_log.clone(),
-                                on_session_change,
+                                &session_callbacks,
                             )
                             .await
                             {
-                                (on_log)(format!("被控会话结束: {}", e));
+                                span.error("setup_error",&e);
+                                (session_callbacks.on_log)(format!("被控会话结束: {}", e));
                             }
                         });
                     }
@@ -323,25 +357,35 @@ async fn send_register_pk(
 }
 
 async fn handle_incoming_relay(
+    span: &crate::diagnostics::Span,
     server: ServerConfig,
     relay_host: String,
     uuid: String,
     shared: Arc<Mutex<HostRuntimeState>>,
     cancel: CancellationToken,
-    on_paired: Arc<dyn Fn(TrustedClient) + Send + Sync>,
-    on_log: Arc<dyn Fn(String) + Send + Sync>,
-    on_session_change: Arc<dyn Fn(u64, Option<HostSessionInfo>) + Send + Sync>,
+    callbacks: &HostCallbacks,
 ) -> Result<()> {
+    let HostCallbacks {
+        on_log,
+        on_paired,
+        on_session_change,
+        ..
+    } = callbacks;
     let (host_id, host_sk, hostname) = {
         let g = shared.lock().unwrap();
         (g.host_id.clone(), g.host_sk, g.hostname.clone())
     };
 
+    span.mark("relay_connect");
     // Connect to hbbr relay
     let relay_addr = ensure_port(&relay_host, RELAY_PORT);
     let tcp = timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(&relay_addr))
         .await
-        .map_err(|_| anyhow!("连接中继 {} 超时", relay_addr))??;
+        .map_err(|_| {
+            span.mark("relay_timeout");
+            anyhow!("连接中继 {} 超时", relay_addr)
+        })??;
+    span.mark("relay_connected");
     let mut stream = FramedPeerStream::new(tcp);
 
     stream
@@ -359,6 +403,7 @@ async fn handle_incoming_relay(
         })
         .await?;
 
+    span.mark("handshake");
     // 1. Peer encryption handshake (Host sends SignedId, Controller replies PublicKey)
     let (eph_sk, eph_pk) = generate_x25519_keypair();
     let id_pk_bytes = IdPk {
@@ -381,13 +426,17 @@ async fn handle_incoming_relay(
     let pk_msg = stream
         .recv_proto::<Message>(HANDSHAKE_TIMEOUT)
         .await?
-        .ok_or_else(|| anyhow!("主控端在密钥交换阶段断开"))?;
+        .ok_or_else(|| {
+            span.mark("setup_peer_eof");
+            anyhow!("主控端在密钥交换阶段断开")
+        })?;
     let pubkey = match pk_msg.union {
         Some(message::Union::PublicKey(pk)) => pk,
         _ => bail!("主控端未发送 PublicKey"),
     };
 
-    let sym_key = open_symmetric_key_msg(&pubkey.symmetric_value, &pubkey.asymmetric_value, &eph_sk)?;
+    let sym_key =
+        open_symmetric_key_msg(&pubkey.symmetric_value, &pubkey.asymmetric_value, &eph_sk)?;
     let picked = kx_version_for(pubkey.kx_version);
     if picked == 0 {
         stream.set_encrypt_v0(sym_key);
@@ -421,10 +470,14 @@ async fn handle_incoming_relay(
         .await?;
 
     // 3. Receive LoginRequest
+    span.mark("await_login");
     let login_msg = stream
         .recv_proto::<Message>(HANDSHAKE_TIMEOUT)
         .await?
-        .ok_or_else(|| anyhow!("主控端在登录阶段断开"))?;
+        .ok_or_else(|| {
+            span.mark("setup_peer_eof");
+            anyhow!("主控端在登录阶段断开")
+        })?;
     let login = match login_msg.union {
         Some(message::Union::LoginRequest(lr)) => lr,
         _ => bail!("未收到 LoginRequest"),
@@ -521,11 +574,13 @@ async fn handle_incoming_relay(
     };
 
     if !auth_ok {
+        span.mark("auth_rejected");
         send_login_error(&mut stream, "未配对或认证失败（请先使用 6 位配对码配对）").await?;
         (on_log)("拒绝了一次未授权的连接请求".to_string());
         return Ok(());
     }
 
+    span.mark("authenticated");
     let target_host = if pf.host.trim().is_empty() || pf.host == "localhost" {
         "127.0.0.1"
     } else {
@@ -536,14 +591,11 @@ async fn handle_incoming_relay(
         bail!("拒绝转发到非本机地址 {}", target_host);
     }
     if !allowed_ports.is_empty() && !allowed_ports.contains(&pf.port) {
-        send_login_error(
-            &mut stream,
-            &format!("端口 {} 不在被控端白名单中", pf.port),
-        )
-        .await?;
+        send_login_error(&mut stream, &format!("端口 {} 不在被控端白名单中", pf.port)).await?;
         bail!("端口 {} 不在白名单中", pf.port);
     }
 
+    span.event("target_connect", &[("rdp", (pf.port == 3389) as i64)]);
     let mut local_target = match timeout(
         Duration::from_secs(5),
         TcpStream::connect(format!("127.0.0.1:{}", pf.port)),
@@ -551,10 +603,16 @@ async fn handle_incoming_relay(
     .await
     {
         Ok(Ok(s)) => {
+            span.mark("target_connected");
             let _ = s.set_nodelay(true);
             s
         }
-        _ => {
+        failure => {
+            match failure {
+                Ok(Err(ref e)) => span.io("target_connect_error", e),
+                Err(_) => span.mark("target_timeout"),
+                _ => unreachable!(),
+            }
             send_login_error(
                 &mut stream,
                 &format!("无法连接本机端口 {}（请确认对应服务已启动）", pf.port),
@@ -568,13 +626,14 @@ async fn handle_incoming_relay(
     stream.set_raw();
     let (mut remote_tcp, leftover) = stream.into_raw_parts();
     if !leftover.is_empty() {
-        local_target.write_all(&leftover).await?;
+        span.event("prefetched", &[("bytes", leftover.len() as i64)]);
+        local_target
+            .write_all(&leftover)
+            .await
+            .inspect_err(|e| span.io("local_write_error", e))?;
     }
 
-    (on_log)(format!(
-        "已放行「{}」→ 本机端口 {}",
-        client_label, pf.port
-    ));
+    (on_log)(format!("已放行「{}」→ 本机端口 {}", client_label, pf.port));
 
     struct SessionGuard {
         session_id: u64,
@@ -602,13 +661,10 @@ async fn handle_incoming_relay(
     );
     let _session_guard = SessionGuard {
         session_id: sid,
-        cb: on_session_change,
+        cb: on_session_change.clone(),
     };
 
-    tokio::select! {
-        _ = cancel.cancelled() => {}
-        _ = tokio::io::copy_bidirectional_with_sizes(&mut local_target, &mut remote_tcp, 64 * 1024, 64 * 1024) => {}
-    }
+    super::forward::copy(&mut local_target, &mut remote_tcp, &cancel, span).await;
 
     Ok(())
 }

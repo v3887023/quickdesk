@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowUpCircle, Download, Minus, Monitor, Radio, Settings, Square, X } from "lucide-react";
-import { api, formatReleaseNotes, resolveEffectiveTheme } from "./api";
+import { api, formatReleaseNotes, isDevInstance, resolveEffectiveTheme } from "./api";
 import { DevicesView } from "./components/DevicesView";
 import { HostView } from "./components/HostView";
 import {
   DeleteConfirmModal,
   DeviceModal,
   ManageGroupsModal,
+  RdpLoginModal,
   UpdateModal,
 } from "./components/Modals";
 import { SettingsView, type SettingsSection } from "./components/SettingsView";
-import type { AppSnapshot, DeviceConfig, NavTab, ToastMessage } from "./types";
+import { clientOf, isLan, listenForTrayLogin, multimonNotice, workspaceMode } from "./rdp";
+import type { AppSnapshot, DeviceConfig, NavTab, RdpLaunch, ToastMessage } from "./types";
 
 export function App() {
   const [snap, setSnap] = useState<AppSnapshot | null>(
@@ -27,7 +29,8 @@ export function App() {
   }, []);
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [deviceModal, setDeviceModal] = useState<{ open: boolean; editing: DeviceConfig | null }>({
+  const [login, setLogin] = useState<DeviceConfig | null>(null);
+  const [deviceModal, setDeviceModal] = useState<{ open: boolean; editing: DeviceConfig | null; lan?: boolean }>({
     open: false,
     editing: null,
   });
@@ -60,6 +63,12 @@ export function App() {
     api.getState().then(setSnap);
     let unState: (() => void) | undefined;
     let unToast: (() => void) | undefined;
+    const pickDevice = api.onWorkspaceDevices(() => {
+      setTab("devices");
+      setSearchQuery("");
+      setSelectedGroup(null);
+      window.setTimeout(() => searchRef.current?.focus(), 20);
+    });
     api.onStateChanged(setSnap).then((u) => {
       unState = u;
     });
@@ -69,6 +78,7 @@ export function App() {
     return () => {
       unState?.();
       unToast?.();
+      void pickDevice.then(unlisten => unlisten());
     };
   }, [pushToast]);
 
@@ -106,6 +116,10 @@ export function App() {
   }, []);
 
   const handleRefresh = async () => {
+    if (snap?.config.devices.length && snap.config.devices.every(isLan)) {
+      pushToast("info", "局域网设备可直接连接，无需查询服务器状态");
+      return;
+    }
     try {
       const res = await api.refreshOnline();
       pushToast("success", `已同步状态（${res.online_count} 台在线 · ${res.rtt_ms}ms）`);
@@ -116,6 +130,32 @@ export function App() {
       }
     }
   };
+
+  const connect = useCallback((device: DeviceConfig, client = clientOf(device)) => {
+    if (device.mode === "rdp" && client === "quickrdp") {
+      if (device.rdp_preset === "multimon") {
+        pushToast("warn", multimonNotice);
+        return;
+      }
+      setLogin(device);
+      return;
+    }
+    const override: RdpLaunch | undefined = device.mode === "rdp" && client !== clientOf(device)
+      ? { client: "mstsc", username: "", domain: "" }
+      : undefined;
+    api.connectDevice(device.id, override).catch(() => pushToast("error", "无法发起连接，请检查设备配置"));
+  }, [pushToast]);
+
+  useEffect(() => {
+    if (!snap) return;
+    return listenForTrayLogin((id) => {
+      const d = snap.config.devices.find(item => item.id === id);
+      if (!d || d.mode !== "rdp" || clientOf(d) !== "quickrdp" ||
+          snap.connected[id] || snap.conn_states[id] === "connecting") return;
+      setTab("devices");
+      connect(d, "quickrdp");
+    });
+  }, [snap, connect]);
 
   if (!snap) {
     return (
@@ -128,7 +168,7 @@ export function App() {
           color: "var(--text-muted)",
         }}
       >
-        正在加载 QuickDesk...
+        正在加载 {isDevInstance ? "QuickDesk Dev" : "QuickDesk"}...
       </div>
     );
   }
@@ -149,8 +189,9 @@ export function App() {
   const existingGroups = groupEntries.map(([g]) => g);
   const hasServer = Boolean(snap.config.server.id_server.trim());
   const rtt = snap.server_rtt_ms;
-  const totalCount = snap.config.devices.length;
-  const onlineCount = snap.config.devices.filter((d) => snap.online[d.peer_id]).length;
+  const lanCount = snap.config.devices.filter(isLan).length;
+  const totalCount = snap.config.devices.length - lanCount;
+  const onlineCount = snap.config.devices.filter((d) => !isLan(d) && snap.online[d.peer_id]).length;
   const connCount = Object.values(snap.connected).filter(Boolean).length;
   const controllerNames = Array.from(
     new Set((snap.active_host_sessions ?? []).map((s) => s.client_name).filter(Boolean))
@@ -162,6 +203,11 @@ export function App() {
       {/* Unified Frameless Top Navigation Bar */}
       <header className="topbar" data-tauri-drag-region>
         <div className="topbar-left" data-tauri-drag-region>
+          {isDevInstance && (
+            <span className="dev-brand" data-tauri-drag-region>
+              QuickDesk <span className="dev-badge">DEV</span>
+            </span>
+          )}
           <nav className="top-nav">
             <button
               className={`top-nav-btn ${tab === "devices" ? "active" : ""}`}
@@ -170,19 +216,21 @@ export function App() {
               <Monitor size={14} strokeWidth={1.8} />
               <span>我的设备</span>
             </button>
-            <button
-              className={`top-nav-btn ${tab === "host" ? "active" : ""}`}
-              onClick={() => setTab("host")}
-            >
-              <Radio size={14} strokeWidth={1.8} />
-              <span>本机被控</span>
-              {(isControlled || snap.host_online) && (
-                <span
-                  className="nav-live-dot"
-                  style={isControlled ? { background: "#6366f1" } : undefined}
-                />
-              )}
-            </button>
+            {!isDevInstance && (
+              <button
+                className={`top-nav-btn ${tab === "host" ? "active" : ""}`}
+                onClick={() => setTab("host")}
+              >
+                <Radio size={14} strokeWidth={1.8} />
+                <span>本机被控</span>
+                {(isControlled || snap.host_online) && (
+                  <span
+                    className="nav-live-dot"
+                    style={isControlled ? { background: "#6366f1" } : undefined}
+                  />
+                )}
+              </button>
+            )}
             <button
               className={`top-nav-btn ${tab === "settings" ? "active" : ""}`}
               onClick={() => setTab("settings")}
@@ -203,7 +251,9 @@ export function App() {
             </button>
             <button
               className="win-btn close"
-              title={snap.config.minimize_to_tray ? "最小化到托盘" : "关闭"}
+              title={snap.config.minimize_to_tray ? "最小化到托盘" :
+                Object.values(snap.modes).some(workspaceMode)
+                  ? "最小化设备列表，保留远程标签页" : "关闭"}
               onClick={() => win.close()}
             >
               <X size={15} />
@@ -224,6 +274,8 @@ export function App() {
               searchInputRef={searchRef}
               onRefresh={handleRefresh}
               onAddDevice={() => setDeviceModal({ open: true, editing: null })}
+              onAddLan={() => setDeviceModal({ open: true, editing: null, lan: true })}
+              onConnect={connect}
               onEditDevice={(dev) => setDeviceModal({ open: true, editing: dev })}
               onAskDelete={setDeleteTarget}
               onOpenManageGroups={() => setManageGroupsOpen(true)}
@@ -231,7 +283,7 @@ export function App() {
               onToast={pushToast}
             />
           )}
-          {tab === "host" && <HostView snap={snap} onToast={pushToast} />}
+          {!isDevInstance && tab === "host" && <HostView snap={snap} onToast={pushToast} />}
           {tab === "settings" && (
             <SettingsView
               snap={snap}
@@ -259,38 +311,42 @@ export function App() {
                 background: hasServer ? (rtt !== null ? "#22c55e" : "#3b82f6") : "#f59e0b",
               }}
             />
-            <span>{hasServer ? snap.config.server.id_server : "未配置服务器"}</span>
+            <span>{hasServer ? snap.config.server.id_server : isDevInstance && snap.config.devices.some(d => d.id.startsWith("preview-")) ? "沿用原配对 · 连接时读取服务器" : "未配置服务器"}</span>
             {rtt !== null && <span className="mono">{rtt}ms</span>}
           </button>
 
           <span className="statusbar-sep" />
 
-          <button
-            type="button"
-            className="statusbar-btn"
-            title="前往本机被控"
-            onClick={() => setTab("host")}
-          >
-            <span
-              className="nav-live-dot"
-              style={{
-                background: isControlled
-                  ? "#6366f1"
-                  : snap.host_online
-                    ? "#22c55e"
-                    : "var(--text-muted)",
-              }}
-            />
-            <span>
-              {isControlled
-                ? `正在被「${controllerNames.join("、")}」控制`
-                : `本机被控: ${snap.host_online ? "在线" : "未启动"}`}
-            </span>
-          </button>
+          {isDevInstance ? (
+            <span style={{ color: "var(--text-secondary)" }}>独立配置 · 本机被控已禁用</span>
+          ) : (
+            <button
+              type="button"
+              className="statusbar-btn"
+              title="前往本机被控"
+              onClick={() => setTab("host")}
+            >
+              <span
+                className="nav-live-dot"
+                style={{
+                  background: isControlled
+                    ? "#6366f1"
+                    : snap.host_online
+                      ? "#22c55e"
+                      : "var(--text-muted)",
+                }}
+              />
+              <span>
+                {isControlled
+                  ? `正在被「${controllerNames.join("、")}」控制`
+                  : `本机被控: ${snap.host_online ? "在线" : "未启动"}`}
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="statusbar-right">
-          {snap.latest_update?.has_update && (
+          {!isDevInstance && snap.latest_update?.has_update && (
             <>
               <button
                 type="button"
@@ -304,14 +360,21 @@ export function App() {
             </>
           )}
           <span className="tabular">
-            {onlineCount} / {totalCount} 台在线
-            {connCount > 0 ? ` · ${connCount} 个连接中` : ""}
+            {[
+              lanCount ? `${lanCount} 台局域网设备` : "",
+              totalCount || !lanCount ? `${onlineCount} / ${totalCount} 台在线` : "",
+              connCount > 0 ? `${connCount} 个连接中` : "",
+            ].filter(Boolean).join(" · ")}
           </span>
         </div>
       </footer>
 
+      {login && (
+        <RdpLoginModal key={login.id} device={login} onClose={() => setLogin(null)} />
+      )}
       {deviceModal.open && (
         <DeviceModal
+          initialLan={deviceModal.lan}
           editing={deviceModal.editing}
           existingGroups={existingGroups}
           onClose={() => setDeviceModal({ open: false, editing: null })}
@@ -338,7 +401,7 @@ export function App() {
           onToast={pushToast}
         />
       )}
-      {updateModal.open && snap.latest_update && (
+      {!isDevInstance && updateModal.open && snap.latest_update && (
         <UpdateModal
           info={snap.latest_update}
           autoStart={updateModal.autoStart}
@@ -348,7 +411,7 @@ export function App() {
       )}
 
       <div className="toast-stack">
-        {snap.latest_update?.has_update &&
+        {!isDevInstance && snap.latest_update?.has_update &&
           dismissedUpdateVer !== snap.latest_update.latest_version &&
           !updateModal.open &&
           tab !== "settings" && (

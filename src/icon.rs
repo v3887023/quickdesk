@@ -142,7 +142,14 @@ pub fn render_icon_rgba(size: u32) -> Vec<u8> {
 }
 
 pub fn tray_icon_rgba_32() -> Vec<u8> {
-    render_icon_rgba(32)
+    let mut rgba = render_icon_rgba(32);
+    if crate::edition::DEV {
+        // Keep the monitor silhouette, but give the Dev tray a warm accent.
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+    }
+    rgba
 }
 
 #[cfg(test)]

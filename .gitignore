@@ -9,6 +9,8 @@ quickdesk.exe
 *.new
 *.pdb
 target/
+.dev-run/
+rdp-trust/
 .cargo/
 
 # Frontend dependencies & bundle output

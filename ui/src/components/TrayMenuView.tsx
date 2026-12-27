@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AppWindow, Power, RefreshCw, Terminal } from "lucide-react";
-import { api, modeLabel, resolveEffectiveTheme } from "../api";
+import { api, isDevInstance, resolveEffectiveTheme } from "../api";
+import { clientLabel, clientOf, isLan, requestTrayLogin } from "../rdp";
 import type { AppSnapshot, DeviceConfig } from "../types";
 
 function TrayOsIcon({ os }: { os: string }) {
@@ -89,6 +90,10 @@ export function TrayMenuView() {
   };
 
   const handleDeviceClick = async (dev: DeviceConfig, isConnOrConnecting: boolean) => {
+    if (!isConnOrConnecting && dev.mode === "rdp" && clientOf(dev) === "quickrdp") {
+      await requestTrayLogin(dev.id);
+      return;
+    }
     await api.hideTrayMenu();
     if (isConnOrConnecting) {
       await api.disconnectDevice(dev.id);
@@ -115,7 +120,9 @@ export function TrayMenuView() {
   );
   const isControlled = controllerNames.length > 0;
 
-  const subText = isControlled
+  const subText = isDevInstance
+    ? "独立配置 · 本机被控已禁用"
+    : isControlled
     ? `正在被「${controllerNames.join("、")}」控制`
     : hostOnline
       ? "本机被控在线"
@@ -128,7 +135,9 @@ export function TrayMenuView() {
       <div className="tray-card">
         <div className="tray-header">
           <div className="tray-header-text">
-            <span className="tray-title">QuickDesk</span>
+            <span className="tray-title">
+              QuickDesk{isDevInstance && <span className="dev-badge">DEV</span>}
+            </span>
             <span className="tray-sub-row" title={subText}>
               <span
                 className={`tray-host-dot ${
@@ -164,7 +173,9 @@ export function TrayMenuView() {
               const isConnecting = snap?.conn_states[dev.id] === "connecting";
               const isOnline = Boolean(snap?.online[dev.peer_id]);
               const isBusy = isConn || isConnecting;
-              const isOffline = !isOnline && !isBusy;
+              const lan = isLan(dev);
+              const isOffline = !lan && !isOnline && !isBusy;
+              const started = lan && snap?.modes[dev.id]?.includes("mstsc");
               return (
                 <button
                   key={dev.id}
@@ -182,17 +193,17 @@ export function TrayMenuView() {
                   <span className="tray-dev-info">
                     <span className="tray-dev-name">{dev.name}</span>
                     <span className="tray-dev-meta">
-                      {modeLabel(dev.mode)} ·{" "}
-                      {isConn ? "已连接" : isConnecting ? "连接中" : isOnline ? "在线" : "离线"}
+                      {clientLabel(dev)} ·{" "}
+                      {isConn ? (started ? "已启动" : "已连接") : isConnecting ? "连接中" : lan ? "LAN" : isOnline ? "在线" : "离线"}
                     </span>
                   </span>
                   <span className="tray-dev-right">
                     {isBusy ? (
                       <span className="tray-pill-disconnect">断开</span>
-                    ) : isOnline ? (
+                    ) : isOnline || lan ? (
                       <>
                         <span className="tray-pill-connect">连接</span>
-                        <span className="tray-dot-online" />
+                        {!lan && <span className="tray-dot-online" />}
                       </>
                     ) : (
                       <span className="tray-dot-offline" />
@@ -211,7 +222,7 @@ export function TrayMenuView() {
             onClick={() => api.showMainWindow()}
           >
             <AppWindow size={14} />
-            <span>打开 QuickDesk</span>
+            <span>{isDevInstance ? "打开开发版" : "打开 QuickDesk"}</span>
           </button>
           <button
             type="button"
@@ -219,7 +230,7 @@ export function TrayMenuView() {
             onClick={() => api.quitApp()}
           >
             <Power size={14} />
-            <span>退出 QuickDesk</span>
+            <span>{isDevInstance ? "退出开发版" : "退出 QuickDesk"}</span>
           </button>
         </div>
       </div>

@@ -1,0 +1,75 @@
+[package]
+name = "quickrdp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "A minimal RDP client written in Rust on top of the IronRDP crates"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "quickrdp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "quickrdp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+sha2 = "0.11"
+clap = { version = "4.5", features = ["derive", "env"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+ironrdp = { version = "0.19", default-features = false, features = [
+    "core",
+    "pdu",
+    "connector",
+    "session",
+    "graphics",
+    "input",
+    "svc",
+    "dvc",
+    "displaycontrol",
+    "cliprdr",
+    "rdpsnd",
+    "rdpdr",
+] }
+ironrdp-blocking = "0.14"
+ironrdp-egfx = "0.6"
+ironrdp-tls = { version = "0.3", features = ["rustls-ring"] }
+softbuffer = "0.4"
+sspi = { version = "0.24", default-features = false, features = ["network_client"] }
+tokio-rustls = { version = "0.26", default-features = false }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+winit = "0.30"
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+fontdue = "0.9"
+ironrdp-cliprdr-native = "0.10.0"
+ironrdp-egfx-native = "0.3.0"
+ironrdp-rdpsnd-native = { version = "0.10.0", default-features = false }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinSock",
+    "Win32_System_Ole",
+    "Win32_System_DataExchange",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_StationsAndDesktops",
+] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3

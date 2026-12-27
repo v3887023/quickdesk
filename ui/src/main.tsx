@@ -13,14 +13,16 @@ document.documentElement.setAttribute(
   resolveEffectiveTheme(initSnap?.config?.theme)
 );
 
-const isTrayView = new URLSearchParams(window.location.search).get("view") === "tray";
+const view = new URLSearchParams(window.location.search).get("view");
+const isTrayView = view === "tray";
 if (isTrayView) {
   document.documentElement.classList.add("tray-mode");
   document.body.classList.add("tray-mode");
 }
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    {isTrayView ? <TrayMenuView /> : <App />}
-  </StrictMode>
-);
+const root = createRoot(document.getElementById("root")!);
+if (view === "tauri-workspace") {
+  void import("./workspace-lab/Workspace").then(({ Workspace }) => root.render(<Workspace />));
+} else {
+  root.render(<StrictMode>{isTrayView ? <TrayMenuView /> : <App />}</StrictMode>);
+}

@@ -4,17 +4,28 @@ import type {
   AppSnapshot,
   DeviceConfig,
   PairCodeInfo,
+  RdpLaunch,
   RefreshResult,
   ServerConfig,
   UpdateInfo,
   UpdateProgress,
 } from "./types";
 
+// Native startup injects the same profile into the main window and the tray.
+export const isDevInstance =
+  (window as Window & { __QUICKDESK_DEV__?: boolean }).__QUICKDESK_DEV__ === true;
+export const supportsQuickView =
+  (window as Window & { __QUICKDESK_QUICKVIEW__?: boolean }).__QUICKDESK_QUICKVIEW__ === true;
+
 export const api = {
   getState: () => invoke<AppSnapshot>("get_state"),
   refreshOnline: () => invoke<RefreshResult>("refresh_online"),
-  connectDevice: (devId: string) => invoke<void>("connect_device", { devId }),
+  connectDevice: (devId: string, rdp?: RdpLaunch) =>
+    invoke<void>("connect_device", rdp ? { devId, rdp } : { devId }),
   disconnectDevice: (devId: string) => invoke<void>("disconnect_device", { devId }),
+  focusRemoteTab: (devId: string) => invoke<void>("focus_remote_tab", { devId }),
+  showDisplaySettings: (devId: string) => invoke<void>("show_display_settings", { devId }),
+  onWorkspaceDevices: (cb: () => void) => listen("workspace-devices", cb),
   setDevicePreset: (
     devId: string,
     preset: string,
@@ -109,6 +120,8 @@ export function modeLabel(mode: string): string {
   switch (mode) {
     case "rdp":
       return "RDP";
+    case "quickview":
+      return "QuickView";
     case "vnc":
       return "VNC";
     case "rustdesk":
@@ -127,6 +140,10 @@ export function presetLabel(devOrPreset: string | DeviceConfig): string {
       return "自适应";
     case "multimon":
       return "多屏";
+    case "dual_1080p_window":
+      return "双屏 1080P";
+    case "dual_2k_window":
+      return "双屏 2K";
     case "4k_fullscreen":
       return "4K";
     case "2k_fullscreen":

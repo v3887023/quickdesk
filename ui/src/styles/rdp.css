@@ -1,0 +1,142 @@
+/* Keep Save and Cancel visible on short remote desktops. */
+.device-editor {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 36px);
+}
+
+.device-editor .modal-body {
+  overflow-y: auto;
+}
+
+.device-editor .modal-body > * {
+  flex-shrink: 0;
+}
+
+.device-editor .field-row > *,
+.rdp-login .field-row > *,
+.device-editor .res-custom-row input {
+  min-width: 0;
+}
+
+.device-editor .modal-body .field > div:has(.btn-sm) {
+  flex-wrap: wrap;
+}
+
+.device-editor .modal-body .field > div:has(.btn-sm) .input {
+  min-width: 120px;
+}
+
+.rdp-route {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.rdp-tip,
+.rdp-footnote {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.rdp-fullscreen {
+  white-space: nowrap;
+}
+
+.device-actions {
+  width: 178px;
+}
+
+.rdp-login {
+  margin: auto;
+  color: var(--text-primary);
+  width: 440px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+}
+
+.rdp-login::backdrop {
+  background: rgba(17, 19, 24, 0.4);
+  backdrop-filter: blur(3px);
+}
+
+.rdp-target {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  background: var(--bg-subtle);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 2px;
+}
+
+.rdp-target-info {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.rdp-target-info strong {
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rdp-target-info .mono {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.rdp-share {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: transparent;
+  border: 0;
+  padding: 2px 0;
+  font: inherit;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.rdp-share small {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.rdp-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: var(--pill-amber-bg);
+  border-radius: var(--radius-sm);
+  color: var(--pill-amber-fg);
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 9px 11px;
+}
+
+.rdp-notice svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.rdp-footnote {
+  display: inline-flex;
+  align-items: center;
+  margin-right: auto;
+  gap: 6px;
+}
+
+.rdp-error {
+  font-size: 12px;
+  color: var(--pill-rose-fg);
+  margin-right: auto;
+  align-self: center;
+}

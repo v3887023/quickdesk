@@ -1,0 +1,70 @@
+.lab-shortcuts {
+  width: 500px;
+  max-width: calc(100vw - 20px);
+  animation: none;
+}
+
+.lab-shortcuts .modal-body {
+  gap: 9px;
+  padding-bottom: 0;
+}
+
+.lab-shortcuts .modal-head,
+.lab-shortcuts .modal-foot,
+.lab-key-status {
+  flex-shrink: 0;
+}
+
+.lab-binding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 202px 24px;
+  align-items: center;
+  gap: 6px;
+}
+
+.lab-record {
+  cursor: pointer;
+}
+
+.lab-record span {
+  color: var(--text-muted);
+}
+
+.lab-record[aria-pressed="true"] {
+  color: var(--pill-indigo-fg);
+  background: var(--pill-indigo-bg);
+  border-color: var(--pill-indigo-fg);
+}
+
+.lab-record[aria-invalid="true"] {
+  border-color: var(--pill-rose-fg);
+}
+
+.lab-binding .icon-mini-btn:disabled {
+  cursor: default;
+  visibility: hidden;
+}
+
+.lab-key-help {
+  border-top: 1px solid var(--border-hairline);
+  margin-top: 3px;
+  padding-top: 10px;
+  line-height: 1.6;
+}
+
+.lab-key-status {
+  min-height: 36px;
+  padding: 4px 20px 12px;
+}
+
+.lab-shortcuts:has([aria-pressed="true"]) .lab-key-status {
+  color: var(--pill-indigo-fg);
+}
+
+.lab-shortcuts .modal-foot .btn {
+  min-width: 70px;
+}
+
+.lab-shortcuts .modal-foot .btn:first-child {
+  margin-right: auto;
+}

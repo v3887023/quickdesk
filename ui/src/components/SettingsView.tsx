@@ -15,7 +15,7 @@ import {
   Sun,
   Wrench,
 } from "lucide-react";
-import { api, formatReleaseNotes } from "../api";
+import { api, formatReleaseNotes, isDevInstance } from "../api";
 import type { AppSnapshot, UpdateProgress } from "../types";
 
 export type SettingsSection = "general" | "server" | "tools" | "about";
@@ -143,12 +143,12 @@ export function SettingsView({
       await api.updateGeneralSettings({
         minimizeToTray: patch.minimizeToTray ?? snap.config.minimize_to_tray,
         autoRefreshOnline: patch.autoRefreshOnline ?? snap.config.auto_refresh_online,
-        autoCheckUpdate: patch.autoCheckUpdate ?? snap.config.auto_check_update,
+        autoCheckUpdate: !isDevInstance && (patch.autoCheckUpdate ?? snap.config.auto_check_update),
         hideRdpBar: patch.hideRdpBar ?? snap.config.hide_rdp_bar,
         rdpAudioMode: patch.rdpAudioMode ?? snap.config.rdp_audio_mode,
         rdpRedirectClipboard: patch.rdpRedirectClipboard ?? snap.config.rdp_redirect_clipboard,
         theme: patch.theme ?? snap.config.theme,
-        autostart: patch.autostart ?? snap.autostart_enabled,
+        autostart: !isDevInstance && (patch.autostart ?? snap.autostart_enabled),
       });
       if (patch.autostart !== undefined) {
         onToast("success", patch.autostart ? "已开启开机静默自启" : "已关闭开机自启");
@@ -184,14 +184,16 @@ export function SettingsView({
           <Server size={14} strokeWidth={1.8} />
           <span>中继服务器</span>
         </button>
-        <button
-          type="button"
-          className={`settings-nav-btn ${section === "tools" ? "active" : ""}`}
-          onClick={() => scrollToSection("tools")}
-        >
-          <Wrench size={14} strokeWidth={1.8} />
-          <span>实用工具</span>
-        </button>
+        {!isDevInstance && (
+          <button
+            type="button"
+            className={`settings-nav-btn ${section === "tools" ? "active" : ""}`}
+            onClick={() => scrollToSection("tools")}
+          >
+            <Wrench size={14} strokeWidth={1.8} />
+            <span>实用工具</span>
+          </button>
+        )}
         <button
           type="button"
           className={`settings-nav-btn ${section === "about" ? "active" : ""}`}
@@ -247,6 +249,11 @@ export function SettingsView({
             </div>
 
             <div className="card-body">
+              {isDevInstance && (
+                <p style={{ color: "var(--text-secondary)" }}>
+                  开发版使用独立配置，仅用于主控测试。已关闭开机自启、版本更新和本机 RDP 设置修改。
+                </p>
+              )}
               {[
                 {
                   label: "关闭窗口时最小化到托盘",
@@ -255,6 +262,7 @@ export function SettingsView({
                 },
                 {
                   label: "开机静默启动到托盘",
+                  productionOnly: true,
                   checked: snap.autostart_enabled,
                   onToggle: () => updateGeneral({ autostart: !snap.autostart_enabled }),
                 },
@@ -266,25 +274,28 @@ export function SettingsView({
                 },
                 {
                   label: "启动时自动检查更新",
+                  productionOnly: true,
                   checked: snap.config.auto_check_update,
                   onToggle: () =>
                     updateGeneral({ autoCheckUpdate: !snap.config.auto_check_update }),
                 },
                 {
                   label: "隐藏 RDP 全屏顶部工具条",
+                  productionOnly: true,
                   hint: "Ctrl+Alt+Break",
                   checked: snap.config.hide_rdp_bar,
                   onToggle: () => updateGeneral({ hideRdpBar: !snap.config.hide_rdp_bar }),
                 },
                 {
                   label: "RDP 剪贴板共享",
+                  productionOnly: true,
                   checked: snap.config.rdp_redirect_clipboard,
                   onToggle: () =>
                     updateGeneral({
                       rdpRedirectClipboard: !snap.config.rdp_redirect_clipboard,
                     }),
                 },
-              ].map((item) => (
+              ].filter((item) => !isDevInstance || !item.productionOnly).map((item) => (
                 <div
                   key={item.label}
                   className="setting-row"
@@ -310,27 +321,29 @@ export function SettingsView({
                 </div>
               ))}
 
-              <div className="setting-row">
-                <span>RDP 声音播放</span>
-                <div className="segmented">
-                  {(
-                    [
-                      [0, "本地播放"],
-                      [2, "静音"],
-                      [1, "远端播放"],
-                    ] as const
-                  ).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      className={`seg-btn ${snap.config.rdp_audio_mode === val ? "active" : ""}`}
-                      onClick={() => updateGeneral({ rdpAudioMode: val })}
-                    >
-                      {label}
-                    </button>
-                  ))}
+              {!isDevInstance && (
+                <div className="setting-row">
+                  <span>RDP 声音播放</span>
+                  <div className="segmented">
+                    {(
+                      [
+                        [0, "本地播放"],
+                        [2, "静音"],
+                        [1, "远端播放"],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        className={`seg-btn ${snap.config.rdp_audio_mode === val ? "active" : ""}`}
+                        onClick={() => updateGeneral({ rdpAudioMode: val })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </div>
         </section>
@@ -347,22 +360,24 @@ export function SettingsView({
                 <Server size={15} style={{ color: "var(--text-muted)" }} />
                 <span>中继服务器</span>
               </div>
-              <button
-                className="btn btn-sm"
-                onClick={async () => {
-                  try {
-                    const srv = await api.importLocalRustdesk();
-                    setIdServer(srv.id_server);
-                    setRelayServer(srv.relay_server);
-                    setSrvKey(srv.key);
-                    onToast("success", "已导入本机 RustDesk 配置，请点击保存");
-                  } catch (e) {
-                    onToast("warn", String(e));
-                  }
-                }}
-              >
-                从本机导入
-              </button>
+              {!isDevInstance && (
+                <button
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    try {
+                      const srv = await api.importLocalRustdesk();
+                      setIdServer(srv.id_server);
+                      setRelayServer(srv.relay_server);
+                      setSrvKey(srv.key);
+                      onToast("success", "已导入本机 RustDesk 配置，请点击保存");
+                    } catch (e) {
+                      onToast("warn", String(e));
+                    }
+                  }}
+                >
+                  从本机导入
+                </button>
+              )}
             </div>
 
             <div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -469,38 +484,40 @@ export function SettingsView({
           </div>
         </section>
 
-        <section
-          className="settings-section"
-          ref={(el) => {
-            sectionRefs.current.tools = el;
-          }}
-        >
-          <div className="card">
-            <div className="card-header">
-              <div className="card-title-row">
-                <Wrench size={15} style={{ color: "var(--text-muted)" }} />
-                <span>实用工具</span>
+        {!isDevInstance && (
+          <section
+            className="settings-section"
+            ref={(el) => {
+              sectionRefs.current.tools = el;
+            }}
+          >
+            <div className="card">
+              <div className="card-header">
+                <div className="card-title-row">
+                  <Wrench size={15} style={{ color: "var(--text-muted)" }} />
+                  <span>实用工具</span>
+                </div>
+              </div>
+              <div className="card-body">
+                <div className="setting-row">
+                  <span>禁用客户端 RDP UDP（解决部分网络卡顿）</span>
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => {
+                      navigator.clipboard.writeText(
+                        'REG ADD "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\Client" /v fClientDisableUDP /t REG_DWORD /d 1 /f'
+                      );
+                      onToast("success", "已复制命令");
+                    }}
+                  >
+                    <Copy size={12} />
+                    复制命令
+                  </button>
+                </div>
               </div>
             </div>
-            <div className="card-body">
-              <div className="setting-row">
-                <span>禁用客户端 RDP UDP（解决部分网络卡顿）</span>
-                <button
-                  className="btn btn-sm"
-                  onClick={() => {
-                    navigator.clipboard.writeText(
-                      'REG ADD "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\Client" /v fClientDisableUDP /t REG_DWORD /d 1 /f'
-                    );
-                    onToast("success", "已复制命令");
-                  }}
-                >
-                  <Copy size={12} />
-                  复制命令
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         <section
           className="settings-section"
@@ -512,26 +529,28 @@ export function SettingsView({
             <div className="card-header">
               <div className="card-title-row">
                 <Info size={15} style={{ color: "var(--text-muted)" }} />
-                <span>关于 QuickDesk</span>
+                <span>{isDevInstance ? "关于 QuickDesk Dev" : "关于 QuickDesk"}</span>
               </div>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={snap.update_checking || installingUpdate}
-                onClick={async () => {
-                  try {
-                    await api.checkUpdate();
-                  } catch {
-                    // toast emitted by backend
-                  }
-                }}
-              >
-                <RefreshCw
-                  size={12}
-                  className={snap.update_checking ? "spin-turn" : ""}
-                />
-                {snap.update_checking ? "检查中..." : "检查更新"}
-              </button>
+              {!isDevInstance && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={snap.update_checking || installingUpdate}
+                  onClick={async () => {
+                    try {
+                      await api.checkUpdate();
+                    } catch {
+                      // toast emitted by backend
+                    }
+                  }}
+                >
+                  <RefreshCw
+                    size={12}
+                    className={snap.update_checking ? "spin-turn" : ""}
+                  />
+                  {snap.update_checking ? "检查中..." : "检查更新"}
+                </button>
+              )}
             </div>
             <div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="setting-row">
@@ -551,42 +570,44 @@ export function SettingsView({
                 </button>
               </div>
 
-              <div className="setting-row">
-                <span>更新下载通道</span>
-                <div className="segmented">
-                  {(
-                    [
-                      ["auto", "自动加速"],
-                      ["direct", "仅直连"],
-                      ["custom", "自定义"],
-                    ] as const
-                  ).map(([m, label]) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className={`seg-btn ${mirrorMode === m ? "active" : ""}`}
-                      onClick={async () => {
-                        setMirrorMode(m);
-                        if (m !== "custom") {
-                          try {
-                            await api.saveUpdateMirror(m, mirrorUrl);
-                            onToast(
-                              "success",
-                              m === "auto" ? "已切换为自动国内加速" : "已切换为仅 GitHub 直连"
-                            );
-                          } catch (e) {
-                            onToast("error", String(e));
+              {!isDevInstance && (
+                <div className="setting-row">
+                  <span>更新下载通道</span>
+                  <div className="segmented">
+                    {(
+                      [
+                        ["auto", "自动加速"],
+                        ["direct", "仅直连"],
+                        ["custom", "自定义"],
+                      ] as const
+                    ).map(([m, label]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={`seg-btn ${mirrorMode === m ? "active" : ""}`}
+                        onClick={async () => {
+                          setMirrorMode(m);
+                          if (m !== "custom") {
+                            try {
+                              await api.saveUpdateMirror(m, mirrorUrl);
+                              onToast(
+                                "success",
+                                m === "auto" ? "已切换为自动国内加速" : "已切换为仅 GitHub 直连"
+                              );
+                            } catch (e) {
+                              onToast("error", String(e));
+                            }
                           }
-                        }
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {mirrorMode === "custom" && (
+              {!isDevInstance && mirrorMode === "custom" && (
                 <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                   <input
                     className="input mono"
@@ -611,7 +632,7 @@ export function SettingsView({
                 </div>
               )}
 
-              {snap.latest_update?.has_update && (
+              {!isDevInstance && snap.latest_update?.has_update && (
                 <div
                   style={{
                     marginTop: 4,

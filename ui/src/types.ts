@@ -20,6 +20,13 @@ export interface HostConfig {
   trusted_clients: TrustedClient[];
 }
 
+export type RdpClient = "mstsc" | "quickrdp";
+
+// Only the connect_device call can carry an RDP password.
+export type RdpLaunch =
+  | { client: "mstsc"; username: ""; domain: "" }
+  | { client: "quickrdp"; username: string; domain: string; password: string; clipboard?: boolean };
+
 export interface DeviceConfig {
   id: string;
   name: string;
@@ -33,6 +40,9 @@ export interface DeviceConfig {
   remote_port: number;
   local_port: number;
   force_relay: boolean;
+  rdp_client?: RdpClient;
+  rdp_username?: string;
+  rdp_domain?: string;
   rdp_preset: string;
   rdp_width: number;
   rdp_height: number;

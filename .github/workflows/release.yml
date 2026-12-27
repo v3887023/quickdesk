@@ -49,10 +49,16 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --quiet
 
-      - name: Build release binary
+      - name: Build Windows desktop package
         env:
           CARGO_INCREMENTAL: 0
-        run: cargo build --release
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+
+      - name: Test packaged desktop build
+        env:
+          QUICKDESK_RELEASE_PAYLOAD: target/windows-release/payload
+        run: cargo test --locked --features desktop-release --quiet
 
       - name: Publish or update GitHub Release
         shell: pwsh
@@ -73,12 +79,8 @@ jobs:
             }
           }
 
-          $exe = "target/release/quickdesk.exe"
-          if (-not (Test-Path $exe)) {
-            throw "Release binary not found at $exe"
-          }
-          $zip = "target/release/quickdesk-windows-x64.zip"
-          Compress-Archive -Path $exe -DestinationPath $zip -CompressionLevel Optimal -Force
+          $exe = "target/windows-release/quickdesk.exe"
+          $zip = "target/windows-release/quickdesk-windows-x64.zip"
 
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {

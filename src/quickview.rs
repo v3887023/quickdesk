@@ -1,0 +1,302 @@
+//! Windows Dev 的局域网 Mac 入口。连接独立授权的 QuickDesk Host 和原生查看器。
+//! 会话拥有两个 SSH 子进程和查看器，停止时仅回收本次连接。
+use crate::{
+    config::DeviceConfig,
+    launcher::{ConnPhase, Notify},
+};
+use anyhow::{bail, ensure, Context, Result};
+use std::{
+    net::{Ipv4Addr, TcpListener},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, Command},
+    time::timeout,
+};
+mod viewer;
+use crate::workspace::SessionViews;
+#[cfg(feature = "dev-instance")]
+use crate::workspace;
+use zeroize::Zeroizing;
+
+fn ssh() -> Result<Command> {
+    let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").context("未找到系统目录")?)
+        .join("System32/OpenSSH/ssh.exe");
+    let mut cmd = Command::new(exe);
+    cmd.kill_on_drop(true)
+        .creation_flags(0x08000000)
+        .args([
+            "-T",
+            "-p",
+            "22",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ConnectTimeout=6",
+            "-o",
+            "ServerAliveInterval=10",
+            "-o",
+            "ServerAliveCountMax=3",
+            "-o",
+            "ExitOnForwardFailure=yes",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    Ok(cmd)
+}
+
+fn endpoint(line: &str) -> Result<(&str, u16, &str)> {
+    let fields: Vec<_> = line.split_whitespace().collect();
+    match fields.as_slice() {
+        ["missing"] => bail!("Mac 未安装 QuickDesk Host"),
+        ["permission"] => bail!("请在 Mac 允许 QuickDesk Host 录屏和辅助功能"),
+        ["disabled"] => bail!("请在被控 Mac 的 QuickDesk 中启用被控"),
+        [dir, port, token] => {
+            let suffix = dir
+                .strip_prefix("/tmp/quickview.")
+                .context("无效的共享目录")?;
+            ensure!(
+                suffix.len() == 8 && suffix.bytes().all(|c| c.is_ascii_alphanumeric()),
+                "无效的共享目录"
+            );
+            let port = port.parse::<u16>().context("共享端口无效")?;
+            ensure!(
+                port != 0 && token.len() == 32 && token.bytes().all(|c| c.is_ascii_hexdigit()),
+                "共享响应无效"
+            );
+            Ok((dir, port, token))
+        }
+        _ => bail!("无法启动 Mac 共享，请检查 SSH 密钥、主机信任及 QuickDesk Host"),
+    }
+}
+
+// 心跳与采集内容和用户输入无关。静止桌面也要保持授权连接，控制管道失效则退出。
+async fn supervise(
+    span: &crate::diagnostics::Span,
+    capture: &mut Child,
+    tunnel: &mut Child,
+    viewer: &mut Child,
+    output: &mut tokio::process::ChildStdout,
+    mut input: tokio::process::ChildStdin,
+) -> Result<std::process::ExitStatus> {
+    // Child::wait() 首次轮询会关闭它持有的 stdin。先取出两条管道，
+    // 让心跳和光标回退使用的 SSH 输入一直存活到本次会话结束。
+    let mut control = capture.stdin.take().context("Mac 控制管道已关闭")?;
+    let _tunnel_input = tunnel.stdin.take().context("Mac 隧道不可用")?;
+    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let pump = async {
+        // 查看器关闭光标管道时仍由桌面连接决定退出。
+        let _ = tokio::io::copy(output, &mut input).await;
+        drop(input);
+    };
+    tokio::pin!(pump);
+    let mut pumping = true;
+    loop {
+        tokio::select! {
+            biased;
+            result=viewer.wait()=>return Ok(result?),
+            _=capture.wait()=>{span.mark("capture_exit");bail!("Mac 共享控制连接已结束")},
+            _=tunnel.wait()=>{span.mark("tunnel_exit");bail!("Mac 传输连接已结束")},
+            _=tick.tick()=>{
+                timeout(Duration::from_secs(5),control.write_all(b"alive\n")).await.inspect_err(|_|span.mark("heartbeat_timeout")).context("发送 Mac 心跳超时")??;
+            }
+            _=&mut pump, if pumping=>pumping=false,
+        }
+    }
+}
+
+pub async fn run(d: &DeviceConfig, notify: &Notify, span: &crate::diagnostics::Span) -> Result<()> {
+    let ip = d.peer_id.parse::<Ipv4Addr>()?;
+    ensure!(
+        ip.is_private() && d.os == "macos" && d.auth_mode == "lan" && d.remote_port == 22,
+        "仅允许局域网 Mac"
+    );
+    let exe = crate::desktop_components::executable(crate::desktop_components::Component::QuickView)?;
+    ensure!(
+        exe.is_file(),
+        "缺少 QuickViewCursor.exe，请构建 Mac 查看器组件"
+    );
+    #[cfg(feature = "dev-instance")]
+    let mut view = if workspace::tauri_active() {
+        Some(SessionViews::open_mac(&d.id, &d.name).await?)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "dev-instance"))]
+    let mut view: Option<SessionViews> = None;
+    let host = ip.to_string();
+    let script = include_str!("quickview/start.sh").replace('\r', "");
+    span.mark("ssh_capture");
+    let mut capture = ssh()?
+        .arg(&host)
+        .arg(script)
+        .spawn()
+        .context("无法启动系统 OpenSSH")?;
+    let mut line = Zeroizing::new(String::new());
+    let source = capture.stdout.take().context("无法读取 Mac 共享状态")?;
+    timeout(
+        Duration::from_secs(20),
+        BufReader::new(source.take(256)).read_line(&mut line),
+    )
+    .await
+    .context("Mac 共享启动超时")??;
+    let (dir, remote, token) = endpoint(&line).inspect_err(|_| {
+        span.mark(match line.trim() {
+            "permission" => "permission_required",
+            "missing" => "host_missing",
+            _ => "invalid_response",
+        })
+    })?;
+    span.mark("capture_ready");
+    let local = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()?
+        .port();
+    let forward = format!("127.0.0.1:{local}:127.0.0.1:{remote}");
+    // 光标辅助程序随 Mac 应用一同签名，连接时不在远端编译。光标退出不切断视频转发。
+    let cursor = format!(
+        r#"cd {dir} || exit 1; printf OK; for app in "$HOME/Applications/QuickDesk.app" "/Applications/QuickDesk.app" "$HOME/Applications/QuickDesk Host.app"; do cursor="$app/Contents/Helpers/QuickDeskCursor"; if [ -x "$cursor" ]; then "$cursor"; break; fi; done; cat >/dev/null"#
+    );
+    let mut tunnel = ssh()?.args(["-L", &forward, &host, &cursor]).spawn()?;
+    let mut output = tunnel.stdout.take().context("读取 Mac 隧道失败")?;
+    let mut ready = [0; 2];
+    timeout(Duration::from_secs(10), output.read_exact(&mut ready))
+        .await
+        .context("Mac 隧道启动超时")??;
+    ensure!(&ready == b"OK", "Mac 隧道启动失败");
+    span.mark("ssh_tunnel_ready");
+    let mut command = Command::new(exe);
+    command
+        .args([
+            "127.0.0.1",
+            &local.to_string(),
+            "--immediate",
+            "--cursor-feed",
+        ])
+        .env_remove("QUICKDESK_VIEW_PARENT")
+        .env_remove("QUICKDESK_TAB_OWNER")
+        .env_remove("QUICKDESK_QUICKVIEW_EMBEDDED")
+        .env("QUICKVIEW_TOKEN", token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .creation_flags(0x08000000);
+    #[cfg(feature = "dev-instance")]
+    if let Some(tab) = &view {
+        command
+            .env("QUICKDESK_VIEW_PARENT", tab.primary_panel()?.to_string())
+            .env("QUICKDESK_TAB_OWNER", tab.owner.to_string())
+            .env("QUICKDESK_QUICKVIEW_EMBEDDED", "1")
+            .stdout(Stdio::piped());
+    }
+    let mut viewer = command.spawn()?;
+    drop(line);
+    let input = viewer.stdin.take().context("无法同步光标")?;
+    let label = if let Some(tab) = &mut view {
+        if !viewer::attach(&mut viewer, tab).await? {
+            return Ok(());
+        }
+        "LAN · QuickView · Tab"
+    } else {
+        viewer::wait_viewer(&mut viewer).await?;
+        "LAN · QuickView"
+    };
+    span.mark("viewer_ready");
+    notify(
+        d.id.clone(),
+        "Mac 已连接".into(),
+        ConnPhase::Connected,
+        Some(label.into()),
+    );
+    let closed = async {
+        match &mut view {
+            Some(tab) => tab.wait_closed().await,
+            None => std::future::pending().await,
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        closed=closed=>{span.mark("view_closed");return closed;},
+        r=supervise(span,&mut capture,&mut tunnel,&mut viewer,&mut output,input)=>r?,
+    };
+    let _ = timeout(Duration::from_secs(2), capture.wait()).await;
+    span.event(
+        "viewer_exit",
+        &[("code", result.code().unwrap_or(-1) as i64)],
+    );
+    ensure!(result.success(), "Mac 查看器已退出");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // 仿真两条 SSH 管道和一个查看器。控制端必须在等待进程的同时继续发送心跳。
+    #[tokio::test]
+    async fn waiting_for_exit_preserves_the_control_and_cursor_pipes() {
+        fn process(script: &str) -> Child {
+            Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .creation_flags(0x08000000)
+                .kill_on_drop(true)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        }
+        let mut capture=process("if ([Console]::ReadLine() -eq 'alive') { [Console]::WriteLine('ack'); [void][Console]::ReadLine() }");
+        let mut tunnel = process("[Console]::WriteLine('cursor');[void][Console]::ReadLine()");
+        let mut viewer = process("if ([Console]::ReadLine() -ne 'cursor') { exit 1 }");
+        let mut ctrl = BufReader::new(capture.stdout.take().unwrap());
+        let mut out = tunnel.stdout.take().unwrap();
+        let input = viewer.stdin.take().unwrap();
+        let result = timeout(
+            Duration::from_secs(12),
+            supervise(
+                &crate::diagnostics::Span::new("test"),
+                &mut capture,
+                &mut tunnel,
+                &mut viewer,
+                &mut out,
+                input,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(result.success());
+        let mut reply = String::new();
+        timeout(Duration::from_secs(5), ctrl.read_line(&mut reply))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.trim(), "ack");
+    }
+
+    #[test]
+    fn only_expected_reply() {
+        let t = "A".repeat(32);
+        assert_eq!(
+            endpoint(&format!("/tmp/quickview.A1234abc 54321 {t}\n"))
+                .unwrap()
+                .1,
+            54321
+        );
+        for bad in [
+            "permission",
+            "missing",
+            "/tmp/quickview.A1;34abc 54321 TOKEN",
+            "/tmp/quickview.A1234abc 0 TOKEN",
+            "/tmp/quickview.A1234abc 99 bad",
+        ] {
+            assert!(endpoint(&bad.replace("TOKEN", &t)).is_err());
+        }
+    }
+}
