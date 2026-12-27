@@ -307,6 +307,11 @@ pub(super) fn arrange(placements: Vec<Placement>, engine: u32, bindings: u64) ->
             GetWindowThreadProcessId(panel, &mut pid);
             ensure!(pid == std::process::id(), "工作区面板失效");
             let key = super::keys::PROPERTY.as_ptr();
+            let bindings = if p.fullscreen && p.visible && !p.modal {
+                bindings | super::keys::FULLSCREEN_SYSTEM_KEYS
+            } else {
+                bindings
+            };
             if GetPropW(panel, key) as usize != bindings as usize {
                 ensure!(
                     SetPropW(panel, key, bindings as usize as _) != 0,

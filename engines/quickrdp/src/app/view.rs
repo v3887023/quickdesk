@@ -63,11 +63,15 @@ impl ScreenView {
         #[cfg(windows)]
         {
             use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
-            if self.parent.is_none()
-                && let Ok(handle) = window.window_handle()
+            if let Ok(handle) = window.window_handle()
                 && let RawWindowHandle::Win32(win32) = handle.as_raw()
             {
-                self.hotkey_hook = HotkeyHook::install(win32.hwnd.get(), self.input_tx.clone());
+                self.hotkey_hook = HotkeyHook::install(
+                    win32.hwnd.get(),
+                    self.parent.map(|parent| parent.get()),
+                    self.fullscreen,
+                    self.input_tx.clone(),
+                );
             }
         }
         self.window = Some((window, surface));

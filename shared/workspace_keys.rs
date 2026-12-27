@@ -10,6 +10,7 @@ pub const CTRL_ALT: u8 = CTRL | ALT;
 pub const SLOT_BITS: usize = 10;
 pub const NUMBER_SHIFT: usize = 4 * SLOT_BITS;
 pub const MARKER: u64 = 1 << (NUMBER_SHIFT + 3);
+pub const FULLSCREEN_SYSTEM_KEYS: u64 = MARKER << 1;
 pub const KEYS: [&str; 64] = [
     "F1",
     "F2",

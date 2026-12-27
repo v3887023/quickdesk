@@ -86,7 +86,7 @@ type Surface = softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>;
 mod embedded;
 #[cfg(windows)]
 #[path = "../../../shared/workspace_keys.rs"]
-mod keys;
+pub(crate) mod keys;
 #[cfg(windows)]
 mod shortcuts;
 
@@ -643,6 +643,10 @@ impl ScreenView {
         }
         let fullscreen = !self.fullscreen;
         self.fullscreen = fullscreen;
+        #[cfg(windows)]
+        if let Some(hook) = &self.hotkey_hook {
+            hook.set_fullscreen(fullscreen);
+        }
         if let Some((window, _)) = &self.window {
             if fullscreen {
                 window.set_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -781,6 +785,20 @@ impl ScreenView {
         };
 
         #[cfg(windows)]
+        if matches!(key_code, KeyCode::SuperLeft | KeyCode::SuperRight) {
+            // Windows still receives uncaptured system keys. Never duplicate them over RDP.
+            return;
+        }
+        #[cfg(windows)]
+        if event.state == ElementState::Pressed && crate::hotkeys::local_win_down() {
+            self.suppressed_keys.insert(key_code);
+            return;
+        }
+        #[cfg(windows)]
+        if event.state == ElementState::Released && self.suppressed_keys.remove(&key_code) {
+            return;
+        }
+        #[cfg(windows)]
         if self.workspace_key(event, key_code) {
             return;
         }
@@ -794,6 +812,11 @@ impl ScreenView {
                 self.alt_down = event.state == ElementState::Pressed;
             }
             _ => {}
+        }
+        #[cfg(windows)]
+        if key_code == KeyCode::Tab && self.alt_down && event.state == ElementState::Pressed {
+            self.suppressed_keys.insert(key_code);
+            return;
         }
 
         // 本机全屏切换：F11 由本机处理，不发送给远端。

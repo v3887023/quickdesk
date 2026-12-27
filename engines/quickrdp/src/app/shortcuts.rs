@@ -91,6 +91,11 @@ impl Keyboard {
             }
             return None;
         }
+        if key == KeyCode::Tab && down && self.combo() & keys::ALT != 0 {
+            self.local.insert(key);
+            self.consumed = true;
+            return None;
+        }
         if down
             && let Some(name) = shortcut_name(key)
             && let Some(code) = keys::action(table, self.combo(), name)
