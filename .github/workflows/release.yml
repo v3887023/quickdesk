@@ -6,6 +6,10 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      verify_only:
+        description: "Build and test without publishing a release"
+        type: boolean
+        default: false
       tag:
         description: "Release tag (e.g. v0.2.0)"
         required: false
@@ -60,7 +64,17 @@ jobs:
           QUICKDESK_RELEASE_PAYLOAD: target/windows-release/payload
         run: cargo test --locked --features desktop-release --quiet
 
+      - name: Upload verification package
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_only
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickdesk-windows-verification
+          path: target/windows-release/quickdesk-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Publish or update GitHub Release
+        if: github.event_name == 'push' || !inputs.verify_only
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

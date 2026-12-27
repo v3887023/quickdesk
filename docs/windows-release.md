@@ -44,6 +44,10 @@ QuickRDP 工作区支持双屏标签、拆窗、会话内改屏和网络中断�
 
 产物在 target/windows-release。分发 quickdesk-windows-x64.zip。保留实际安装目录里的 quickdesk.json。覆盖程序文件前退出对应的旧客户端。
 
+正式打包通过 [typelib.ps1](../windows/sharing/typelib.ps1) 调用 Windows SDK 的 MIDL，从 `rdpencomapi.idl` 生成类型库，再由 .NET Framework 4.8 SDK 的 TlbImp 导入接口。构建机需要 Visual Studio C++ x64 工具和 Windows SDK，无需安装桌面共享运行时。实际使用同屏功能的 Windows 设备仍需系统提供桌面共享组件。
+
+验证 GitHub Actions 时，选择 Release QuickDesk → Run workflow 并勾选 `verify_only`，或运行 `gh workflow run release.yml --ref main -f verify_only=true`。工作流会构建、测试并保留 3 天验证包，跳过发布。推送新版本标签仍自动发布。
+
 ## 调试和回归
 
 QuickDesk-Dev.cmd 启动隔离 Dev。使用 scripts/dev.ps1 -BuildOnly 构建。需要调试符号时传入 -DebugBuild。Dev 配置和 WebView 数据存放在 .dev-run，独立于已安装客户端。
