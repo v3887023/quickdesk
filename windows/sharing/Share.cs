@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Text;
 using System.Windows.Forms;
+using System.Windows.Threading;
 using System.Xml;
 using RDPCOMAPILib;
 
@@ -52,26 +53,34 @@ static class Share {
         if (channel != null) channel.WatchAgent();
         if (!ConsentDialog.Ask(client, theme)) { Console.WriteLine("DENIED"); return; }
         var session = new RDPSession();
-        var bar = new Form { Text = "QuickDesk · 正在共享桌面", TopMost = true,
-            FormBorderStyle = FormBorderStyle.FixedToolWindow, StartPosition = FormStartPosition.Manual,
-            Location = new Point(12,12), ClientSize = new Size(270,44) };
-        var stop = new Button { Dock = DockStyle.Fill, Text = "结束与「" + client + "」的共享", UseMnemonic = false };
+        var bar = SharingChrome.CreateWindow("SharingBar.xaml", theme);
+        var workArea = System.Windows.SystemParameters.WorkArea;
+        bar.Left = workArea.Left;
+        bar.Top = workArea.Top;
+        ((System.Windows.Controls.TextBlock)bar.FindName("Peer")).Text = client;
+        var stop = (System.Windows.Controls.Button)bar.FindName("Stop");
         stop.Click += delegate { bar.Close(); };
-        bar.Controls.Add(stop);
+        bar.Closed += delegate { bar.Dispatcher.BeginInvokeShutdown(DispatcherPriority.Background); };
+        Action close = delegate {
+            bar.Dispatcher.BeginInvoke(new Action(delegate {
+                if (bar.IsLoaded) bar.Close();
+            }));
+        };
         session.OnAttendeeConnected += delegate(object value) {
             ((IRDPSRAPIAttendee)value).ControlLevel = CTRL_LEVEL.CTRL_LEVEL_INTERACTIVE;
         };
-        session.OnAttendeeDisconnected += delegate { bar.Close(); };
+        session.OnAttendeeDisconnected += delegate { close(); };
         // Do not carry a grant across a lock or an RDP disconnect.
-        Microsoft.Win32.SystemEvents.SessionSwitch += delegate(object sender, Microsoft.Win32.SessionSwitchEventArgs e) {
+        Microsoft.Win32.SessionSwitchEventHandler sessionSwitch = delegate(object sender, Microsoft.Win32.SessionSwitchEventArgs e) {
             if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock ||
                 e.Reason == Microsoft.Win32.SessionSwitchReason.RemoteDisconnect ||
                 e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLogoff) {
-                if (bar.IsHandleCreated) bar.BeginInvoke(new Action(bar.Close));
+                close();
             }
         };
         SharedInput.Host(session);
         session.Open();
+        Microsoft.Win32.SystemEvents.SessionSwitch += sessionSwitch;
         try {
             var password = Guid.NewGuid().ToString("N");
             var ticket = session.Invitations.CreateInvitation("QuickDesk","QuickDesk",password,1).ConnectionString;
@@ -79,10 +88,14 @@ static class Share {
             if (address == null) { Console.WriteLine("NOIP"); return; }
             int port = UInt16.Parse(address.GetAttribute("P"));
             string invitation = password + " " + Convert.ToBase64String(Utf8.GetBytes(ticket));
+            bar.Show();
             if (channel == null) Console.WriteLine(address.GetAttribute("N") + ":" + port + " " + invitation);
             else channel.Open(System.Net.IPAddress.Parse(address.GetAttribute("N")), port, invitation);
-            Application.Run(bar);
-        } finally { session.Close(); }
+            Dispatcher.Run();
+        } finally {
+            Microsoft.Win32.SystemEvents.SessionSwitch -= sessionSwitch;
+            session.Close();
+        }
     }
     sealed class Viewer : AxHost {
         public Viewer() : base("32BE5ED2-5C86-480F-A914-0FF8885A1B3F") {}

@@ -20,7 +20,9 @@ $arguments = @(
     "/reference:$framework\System.Xaml.dll", "/reference:$wpf\WindowsBase.dll"
     "/reference:$wpf\PresentationCore.dll", "/reference:$wpf\PresentationFramework.dll"
     "/resource:$PSScriptRoot\ConsentDialog.xaml,ConsentDialog.xaml"
-    "$PSScriptRoot\ConsentDialog.cs", "$PSScriptRoot\Share.cs", "$PSScriptRoot\SharedInput.cs"
+    "/resource:$PSScriptRoot\SharingBar.xaml,SharingBar.xaml"
+    "/resource:$PSScriptRoot\SharingControls.xaml,SharingControls.xaml"
+    "$PSScriptRoot\SharingChrome.cs", "$PSScriptRoot\ConsentDialog.cs", "$PSScriptRoot\Share.cs", "$PSScriptRoot\SharedInput.cs"
     "$PSScriptRoot\ClipboardPayload.cs", "$PSScriptRoot\ClipboardTransfer.cs"
     "$PSScriptRoot\ViewerKeys.cs", "$PSScriptRoot\SessionChannel.cs"
 )

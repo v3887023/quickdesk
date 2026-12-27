@@ -1,0 +1,24 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="QuickDesk · 正在共享桌面" WindowStartupLocation="Manual"
+        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True"
+        Background="Transparent" SizeToContent="WidthAndHeight" Topmost="True"
+        ShowActivated="False" ShowInTaskbar="False" UseLayoutRounding="True"
+        FontFamily="{DynamicResource UiFont}" FontSize="13" Foreground="{DynamicResource Text}">
+    <Border Margin="12" Padding="12,10" CornerRadius="14" BorderThickness="1"
+            BorderBrush="{DynamicResource Border}" Background="{DynamicResource Surface}">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.25"/>
+        </Border.Effect>
+        <StackPanel Orientation="Horizontal">
+            <Ellipse Width="8" Height="8" Margin="0,0,9,0" Fill="{DynamicResource Status}"/>
+            <StackPanel MaxWidth="160" VerticalAlignment="Center">
+                <TextBlock Text="正在共享桌面" FontWeight="SemiBold"/>
+                <TextBlock x:Name="Peer" Foreground="{DynamicResource Secondary}"
+                           FontSize="12" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+            <Button x:Name="Stop" Content="结束共享" Margin="14,0,0,0" VerticalAlignment="Center"
+                    Style="{DynamicResource DangerButton}"/>
+        </StackPanel>
+    </Border>
+</Window>
