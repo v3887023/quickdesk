@@ -50,6 +50,7 @@ try {
     $null=New-Item -ItemType Directory -Force -Path $runDir
     Copy-Item -LiteralPath (Join-Path $engineTarget 'release\quickrdp.exe') -Destination $engineExe
     Copy-Item -LiteralPath $viewer -Destination $runDir -Force
+    & ./windows/sharing/build.ps1 -OutputDirectory $runDir
     Copy-Item -LiteralPath $built -Destination $exe
     Write-Host "QuickDesk Dev   $exe"
     Write-Host "QuickRDP        $engineExe"

@@ -1,0 +1,9 @@
+param([Parameter(Mandatory)][string]$OutputDirectory)
+$ErrorActionPreference='Stop'
+$tools=Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs/Windows/v10.0A/bin/NETFX 4.8 Tools'
+$dir=(New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
+$interop=Join-Path $dir 'RDPCOMAPILib.dll'
+& "$tools/TlbImp.exe" "$env:SystemRoot/System32/rdpencom.dll" "/out:$interop" /silent
+if($LASTEXITCODE){throw '无法导入 Windows 桌面共享接口'}
+& "$env:SystemRoot/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/link:$interop" "/out:$dir\QuickDeskShare.exe" "$PSScriptRoot\Share.cs"
+if($LASTEXITCODE){throw '无法编译桌面共享组件'}

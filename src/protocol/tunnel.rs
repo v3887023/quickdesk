@@ -580,6 +580,31 @@ pub async fn connect_port_forward(
     (remote_host, remote_port): (&str, i32),
     force_relay: bool,
 ) -> Result<(TcpStream, Vec<u8>, &'static str)> {
+    let (mut stream, mode) = login_forward(
+        span,
+        server,
+        my_id,
+        peer_id,
+        auth,
+        (remote_host, remote_port),
+        force_relay,
+    )
+    .await?;
+    stream.set_raw();
+    let (tcp, leftover) = stream.into_raw_parts();
+    Ok((tcp, leftover, mode))
+}
+
+// Sharing needs an encrypted invitation before switching to the Windows RDP stream.
+pub(crate) async fn login_forward(
+    span: &crate::diagnostics::Span,
+    server: &ServerConfig,
+    my_id: &str,
+    peer_id: &str,
+    auth: &PeerAuth,
+    (remote_host, remote_port): (&str, i32),
+    force_relay: bool,
+) -> Result<(FramedPeerStream, &'static str)> {
     let expected_peer_pk = match auth {
         PeerAuth::TrustedKey {
             expected_peer_pk, ..
@@ -652,9 +677,7 @@ pub async fn connect_port_forward(
                     bail!("远端认证失败: {}", err);
                 }
                 Some(login_response::Union::PeerInfo(_)) => {
-                    stream.set_raw();
-                    let (raw_tcp, leftover) = stream.into_raw_parts();
-                    return Ok((raw_tcp, leftover, mode_label));
+                    return Ok((stream, mode_label));
                 }
                 None => bail!("远端返回空的登录响应"),
             },

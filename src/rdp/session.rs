@@ -36,6 +36,7 @@ impl Session {
         mut d: DeviceConfig,
         once: Option<Login>,
         notify: Notify,
+        join: bool,
     ) {
         let span = Span::new(if d.mode == "quickview" {
             "quickview"
@@ -46,7 +47,11 @@ impl Session {
         let result = tokio::select! {
             biased;
             _=self.active.cancel.cancelled()=>{span.mark("cancelled");return},
-            result=self.connect(&cfg,&mut d,once,&notify,&span)=>result,
+            result=async {
+                #[cfg(windows)]
+                if join { return crate::sharing::join(&cfg,&d,&notify,&span).await; }
+                self.connect(&cfg,&mut d,once,&notify,&span).await
+            }=>result,
         };
         match &result {
             Ok(()) => span.mark("closed"),

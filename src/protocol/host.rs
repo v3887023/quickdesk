@@ -19,6 +19,7 @@ use crate::protocol::crypto::{
 use crate::protocol::proto::*;
 use crate::protocol::tunnel::{ensure_port, FramedPeerStream, RELAY_PORT, RENDEZVOUS_PORT};
 
+pub const SHARE_HOST: &str = "__qd_share_v1__";
 pub const PAIR_SPECIAL_HOST: &str = "__qd_pair__";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -563,7 +564,7 @@ async fn handle_incoming_relay(
             }
         }
 
-        if !ok && !g.fallback_password.is_empty() {
+        if !ok && pf.host != SHARE_HOST && !g.fallback_password.is_empty() {
             let expected = hash_password(&g.fallback_password, &salt, &challenge);
             if login.password == expected {
                 ok = true;
@@ -581,6 +582,17 @@ async fn handle_incoming_relay(
     }
 
     span.mark("authenticated");
+    #[cfg(windows)]
+    if pf.host == SHARE_HOST && pf.port == 0 {
+        if !allowed_ports.is_empty() && !allowed_ports.contains(&3389) {
+            return send_login_error(&mut stream, "被控端未允许 RDP").await;
+        }
+        send_peer_info(&mut stream, &hostname).await?;
+        return tokio::select! {
+            _ = cancel.cancelled() => Ok(()),
+            result = crate::sharing::host(stream, client_label, callbacks, span) => result,
+        };
+    }
     let target_host = if pf.host.trim().is_empty() || pf.host == "localhost" {
         "127.0.0.1"
     } else {

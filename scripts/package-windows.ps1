@@ -15,6 +15,7 @@ $engineTarget = Join-Path $output 'rust-rdp'
 Push-Location $repo
 try {
     & ./windows/quickview/build.ps1 -OutputDirectory $payload
+    & ./windows/sharing/build.ps1 -OutputDirectory $payload
     # The engine uses native Windows graphics libraries. Link its C runtime into
     # the release binary so a clean machine needs no separate VC installer.
     try {

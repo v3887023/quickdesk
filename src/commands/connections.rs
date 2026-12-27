@@ -85,6 +85,7 @@ pub fn spawn_connect_device(
     backend: &Arc<AppBackend>,
     dev_id: &str,
     rdp: Option<crate::rdp::Login>,
+    join: bool,
 ) {
     let (cfg, maybe_dev) = {
         let mut g = backend.config.lock().unwrap();
@@ -107,6 +108,17 @@ pub fn spawn_connect_device(
         }
     };
 
+    if join
+        && (dev.mode != "rdp"
+            || dev.os != "windows"
+            || dev.auth_mode != "trusted_key"
+            || dev.peer_pk_b64.is_empty()
+            || rdp.is_some()
+            || !cfg!(windows))
+    {
+        emit_toast(app, "error", "仅支持已配对的 Windows 远程桌面设备");
+        return;
+    }
     let session = if matches!(dev.mode.as_str(), "rdp" | "quickview") {
         match crate::rdp::Session::reserve(&backend.tunnels, &dev.id) {
             Ok(session) => Some(session),
@@ -200,7 +212,7 @@ pub fn spawn_connect_device(
     let id = dev.id.clone();
     tauri::async_runtime::spawn(async move {
         if let Some(session) = session {
-            session.run(cfg, dev, rdp, notify).await;
+            session.run(cfg, dev, rdp, notify, join).await;
         } else if let Err(e) = launch_device(cfg, dev, tunnels, notify.clone()).await {
             notify(id, format!("连接失败: {e:#}"), ConnPhase::Idle, None);
         }
@@ -240,8 +252,9 @@ pub fn connect_device(
     backend: State<'_, Arc<AppBackend>>,
     dev_id: String,
     rdp: Option<crate::rdp::Login>,
+    join: Option<bool>,
 ) {
-    spawn_connect_device(&app, &backend, &dev_id, rdp);
+    spawn_connect_device(&app, &backend, &dev_id, rdp, join.unwrap_or(false));
 }
 
 #[tauri::command]

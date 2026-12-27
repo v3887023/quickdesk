@@ -14,6 +14,8 @@ mod desktop_components;
 mod edition;
 mod icon;
 mod launcher;
+#[cfg(windows)]
+mod sharing;
 mod platform;
 #[cfg(all(windows, feature = "dev-instance"))]
 mod preview;

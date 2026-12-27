@@ -204,7 +204,7 @@ async fn missing_server_cleans_up_without_starting_a_client() {
     let notify: crate::launcher::Notify =
         std::sync::Arc::new(move |_, message, phase, _| tx.send((message, phase)).unwrap());
     session
-        .run(AppConfig::default(), d, Some(once()), notify)
+        .run(AppConfig::default(), d, Some(once()), notify, false)
         .await;
     let (message, phase) = rx.recv().await.unwrap();
     assert_eq!(phase, crate::launcher::ConnPhase::Idle);

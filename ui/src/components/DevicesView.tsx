@@ -400,7 +400,7 @@ export function DevicesView({
           ) : isConnecting ? (
             <span className="pill pill-amber">
               <span className="pill-dot" />
-              {statusMsg?.startsWith("正在重连 ") ? statusMsg : "连接中"}
+              {statusMsg?.startsWith("正在重连 ") || statusMsg?.startsWith("等待对方") ? statusMsg : "连接中"}
             </span>
           ) : lan ? (
             <span className="pill pill-indigo" title="直接连接局域网地址，不查询中继在线状态">LAN 直连</span>
@@ -478,6 +478,15 @@ export function DevicesView({
             <div className="dropdown-menu device-actions">
               {dev.mode === "rdp" && !isConn && !isConnecting && isOnline !== false && (
                 <>
+                  {dev.os === "windows" && dev.auth_mode === "trusted_key" && dev.peer_pk_b64 && (
+                    <button className="dropdown-item" title="请求查看并操作当前桌面，需要对方同意"
+                      onClick={() => {
+                        setMenuOpenId(null);
+                        api.joinSession(dev.id).catch(e => onToast("error", String(e)));
+                      }}>
+                      <Monitor size={13} />加入现有会话
+                    </button>
+                  )}
                   <button className="dropdown-item" onClick={() => {
                     setMenuOpenId(null);
                     onConnect(dev, alternate);

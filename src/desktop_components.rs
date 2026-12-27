@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 pub enum Component {
     Rdp,
+    #[cfg(windows)]
+    Share,
     #[cfg(all(windows, any(feature = "dev-instance", feature = "desktop-release")))]
     QuickView,
 }
@@ -10,6 +12,8 @@ pub enum Component {
 pub fn executable(component: Component) -> Result<PathBuf> {
     let relative = match component {
         Component::Rdp => "quickrdp.exe",
+        #[cfg(windows)]
+        Component::Share => "QuickDeskShare.exe",
         #[cfg(all(windows, any(feature = "dev-instance", feature = "desktop-release")))]
         Component::QuickView => "QuickViewCursor.exe",
     };
@@ -17,6 +21,7 @@ pub fn executable(component: Component) -> Result<PathBuf> {
     {
         let bytes: &[u8] = match component {
             Component::Rdp => include_bytes!(env!("QUICKDESK_PACKAGED_RDP")),
+            Component::Share => include_bytes!(env!("QUICKDESK_PACKAGED_SHARE")),
             Component::QuickView => include_bytes!(env!("QUICKDESK_PACKAGED_QUICKVIEW")),
         };
         embedded::materialize(relative, bytes)

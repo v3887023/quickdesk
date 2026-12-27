@@ -10,6 +10,7 @@ fn main() {
         let payload = payload.canonicalize().expect("Windows release payload");
         for (name, relative) in [
             ("QUICKDESK_PACKAGED_RDP", "quickrdp.exe"),
+            ("QUICKDESK_PACKAGED_SHARE", "QuickDeskShare.exe"),
             ("QUICKDESK_PACKAGED_QUICKVIEW", "QuickViewCursor.exe"),
         ] {
             let file = payload.join(relative);
