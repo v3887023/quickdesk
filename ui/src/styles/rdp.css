@@ -55,6 +55,12 @@
   overflow-y: auto;
 }
 
+.rdp-login #rdp-secret[data-saved]::placeholder {
+  color: var(--text-primary);
+  opacity: 1;
+  letter-spacing: 2px;
+}
+
 .rdp-login::backdrop {
   background: rgba(17, 19, 24, 0.4);
   backdrop-filter: blur(3px);
