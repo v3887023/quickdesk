@@ -73,6 +73,7 @@ export interface AppConfig {
   rdp_audio_mode: number;
   rdp_redirect_clipboard: boolean;
   default_rdp_client?: RdpClient;
+  rdp_keep_animations: boolean;
   theme: "system" | "light" | "dark" | string;
   groups: string[];
   window_width?: number;

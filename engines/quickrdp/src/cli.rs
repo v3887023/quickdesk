@@ -77,6 +77,10 @@ pub struct Args {
     #[arg(long)]
     pub no_audio: bool,
 
+    /// 保留远端菜单动画和整窗拖动。
+    #[arg(long)]
+    pub keep_animations: bool,
+
     /// 每秒输出一次界面绘制帧率日志（用于验证高帧率）。
     #[arg(long)]
     pub stats: bool,

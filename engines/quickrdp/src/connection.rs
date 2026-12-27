@@ -54,6 +54,7 @@ pub struct ConnectionOptions {
     pub enable_egfx: bool,
     /// 是否启用远程音频播放（RDPSND 静态通道与 AUDIO_PLAYBACK_DVC 动态通道）。
     pub enable_audio: bool,
+    pub keep_animations: bool,
 }
 
 impl ConnectionOptions {
@@ -89,6 +90,7 @@ impl ConnectionOptions {
             screens,
             enable_egfx: !args.no_egfx,
             enable_audio: !args.no_audio,
+            keep_animations: args.keep_animations,
         })
     }
 }
@@ -287,7 +289,7 @@ fn build_connector_config(options: &ConnectionOptions, layout: &ScreenLayout) ->
         multitransport_flags: None,
         support_dyn_vc_gfx_protocol: options.enable_egfx,
         rdp_version: ironrdp::pdu::gcc::RdpVersion::V5_PLUS,
-        performance_flags: PerformanceFlags::default(),
+        performance_flags: performance_flags(options.keep_animations),
         desktop_scale_factor: 0,
         desktop_physical_size: None,
         desktop_orientation: None,
@@ -307,6 +309,26 @@ fn build_connector_config(options: &ConnectionOptions, layout: &ScreenLayout) ->
     // 虚拟屏布局：桌面尺寸、DPI 缩放与多显示器数据。
     layout.apply_to_config(&mut config);
     config
+}
+
+fn performance_flags(keep_animations: bool) -> PerformanceFlags {
+    let defaults = PerformanceFlags::default();
+    if keep_animations {
+        defaults.difference(
+            PerformanceFlags::DISABLE_FULLWINDOWDRAG | PerformanceFlags::DISABLE_MENUANIMATIONS,
+        )
+    } else {
+        defaults
+    }
+}
+
+#[test]
+fn keeping_animations_removes_only_the_menu_and_drag_restrictions() {
+    let disabled =
+        PerformanceFlags::DISABLE_FULLWINDOWDRAG | PerformanceFlags::DISABLE_MENUANIMATIONS;
+    assert!(performance_flags(false).contains(disabled));
+    assert!(!performance_flags(true).intersects(disabled));
+    assert_eq!(performance_flags(true) | disabled, performance_flags(false));
 }
 
 /// 在已协商好的 TCP 流上完成 TLS 握手，并提取服务器证书公钥（CredSSP 绑定用）。

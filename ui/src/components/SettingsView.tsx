@@ -310,6 +310,18 @@ export function SettingsView({
                       rdpRedirectClipboard: !snap.config.rdp_redirect_clipboard,
                     }),
                 },
+                {
+                  label: "保留远端系统动画（QuickRDP）",
+                  hint: "重新连接后生效",
+                  checked: snap.config.rdp_keep_animations,
+                  onToggle: async () => {
+                    try {
+                      await api.setRdpKeepAnimations(!snap.config.rdp_keep_animations);
+                    } catch (error) {
+                      onToast("error", String(error));
+                    }
+                  },
+                },
               ].filter((item) => !isDevInstance || !item.productionOnly).map((item) => (
                 <div
                   key={item.label}
@@ -324,6 +336,7 @@ export function SettingsView({
                   <button
                     type="button"
                     role="switch"
+                    aria-label={item.label}
                     aria-checked={item.checked}
                     className={`switch ${item.checked ? "on" : ""}`}
                     onClick={(e) => {

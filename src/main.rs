@@ -422,6 +422,7 @@ fn main() {
             commands::save_server_settings,
             commands::update_general_settings,
             commands::set_default_rdp_client,
+            commands::set_rdp_keep_animations,
             commands::add_group,
             commands::rename_group,
             commands::delete_group,

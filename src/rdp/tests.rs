@@ -118,6 +118,18 @@ fn once() -> Login {
 }
 
 #[test]
+fn quickrdp_requests_remote_animations_only_when_enabled() {
+    let mut config = AppConfig::default();
+    let device = sample_dev("1080p_window", 0, 0, false);
+    for enabled in [false, true] {
+        assert_eq!(config.rdp_keep_animations, enabled);
+        let args = quickrdp_args("127.0.0.1", 3389, &device, &once(), &config).unwrap();
+        assert_eq!(args.iter().any(|arg| arg == "--keep-animations"), enabled);
+        config.rdp_keep_animations = true;
+    }
+}
+
+#[test]
 fn workspace_clipboard_is_opt_in_for_each_login() {
     let mut cfg = AppConfig::default();
     let dev = sample_dev("dual_2k_window", 0, 0, false);

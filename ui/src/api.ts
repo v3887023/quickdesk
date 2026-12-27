@@ -79,6 +79,8 @@ export const api = {
   }) => invoke<void>("update_general_settings", params),
   setDefaultRdpClient: (client: import("./types").RdpClient | null) =>
     invoke<void>("set_default_rdp_client", { client }),
+  setRdpKeepAnimations: (enabled: boolean) =>
+    invoke<void>("set_rdp_keep_animations", { enabled }),
   addGroup: (name: string) => invoke<void>("add_group", { name }),
   renameGroup: (oldName: string, newName: string) =>
     invoke<void>("rename_group", { oldName, newName }),

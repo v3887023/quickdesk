@@ -236,5 +236,8 @@ fn quickrdp_args(
     if cfg.rdp_audio_mode != 0 {
         args.push("--no-audio".into());
     }
+    if cfg.rdp_keep_animations {
+        args.push("--keep-animations".into());
+    }
     Ok(args)
 }
