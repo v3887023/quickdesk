@@ -3,11 +3,11 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use prost::Message as ProstMessage;
-use std::collections::HashMap;
+use std::{collections::HashMap, future::Future};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_util::codec::Framed;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -19,7 +19,7 @@ use crate::protocol::crypto::{
     create_symmetric_key_msg, ed25519_pubkey_from_secret, hash_password, kx_version_for,
     sign_ed25519_detached, verify_ed25519_signed, Encrypt, KxTranscript,
 };
-use crate::protocol::host::PAIR_SPECIAL_HOST;
+use crate::protocol::host::{PAIR_SPECIAL_HOST, SHARE_HOST};
 use crate::protocol::proto::*;
 
 pub const RENDEZVOUS_PORT: u16 = 21116;
@@ -27,6 +27,7 @@ pub const ONLINE_PORT: u16 = 21115;
 pub const RELAY_PORT: u16 = 21117;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const P2P_CONNECT_TIMEOUT: Duration = Duration::from_millis(1600);
+const SHARE_RETRY_DELAY: Duration = Duration::from_millis(750);
 
 pub struct FramedPeerStream {
     framed: Framed<TcpStream, BytesCodec>,
@@ -595,7 +596,50 @@ pub async fn connect_port_forward(
     Ok((tcp, leftover, mode))
 }
 
-// Sharing needs an encrypted invitation before switching to the Windows RDP stream.
+pub(crate) async fn login_shared_desktop(
+    span: &crate::diagnostics::Span,
+    server: &ServerConfig,
+    my_id: &str,
+    peer_id: &str,
+    auth: &PeerAuth,
+) -> Result<(FramedPeerStream, &'static str)> {
+    let (stream, _, mode) = retry_share_transport(span, || {
+        establish_encrypted_peer(span, server, peer_id, true, expected_peer_key(auth))
+    })
+    .await?;
+    // Once LoginRequest can reach the host, it may show the consent prompt.
+    // Keep login and invitation handling outside the retry.
+    let stream =
+        authenticate_forward(span, stream, my_id, peer_id, auth, (SHARE_HOST, 0)).await?;
+    Ok((stream, mode))
+}
+
+async fn retry_share_transport<T, F>(
+    span: &crate::diagnostics::Span,
+    mut connect: impl FnMut() -> F,
+) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
+    match connect().await {
+        Err(ref error) if temporary_io(error) => {
+            span.error("share_transport_retry", error);
+            sleep(SHARE_RETRY_DELAY).await;
+            connect().await
+        }
+        result => result,
+    }
+}
+
+fn expected_peer_key(auth: &PeerAuth) -> Option<[u8; 32]> {
+    match auth {
+        PeerAuth::TrustedKey {
+            expected_peer_pk, ..
+        } => *expected_peer_pk,
+        _ => None,
+    }
+}
+
 pub(crate) async fn login_forward(
     span: &crate::diagnostics::Span,
     server: &ServerConfig,
@@ -605,15 +649,22 @@ pub(crate) async fn login_forward(
     (remote_host, remote_port): (&str, i32),
     force_relay: bool,
 ) -> Result<(FramedPeerStream, &'static str)> {
-    let expected_peer_pk = match auth {
-        PeerAuth::TrustedKey {
-            expected_peer_pk, ..
-        } => *expected_peer_pk,
-        _ => None,
-    };
+    let (stream, _, mode) =
+        establish_encrypted_peer(span, server, peer_id, force_relay, expected_peer_key(auth))
+            .await?;
+    let stream = authenticate_forward(span, stream, my_id, peer_id, auth, (remote_host, remote_port))
+        .await?;
+    Ok((stream, mode))
+}
 
-    let (mut stream, _, mode_label) =
-        establish_encrypted_peer(span, server, peer_id, force_relay, expected_peer_pk).await?;
+async fn authenticate_forward(
+    span: &crate::diagnostics::Span,
+    mut stream: FramedPeerStream,
+    my_id: &str,
+    peer_id: &str,
+    auth: &PeerAuth,
+    (remote_host, remote_port): (&str, i32),
+) -> Result<FramedPeerStream> {
     span.mark("authenticate");
 
     loop {
@@ -677,7 +728,7 @@ pub(crate) async fn login_forward(
                     bail!("远端认证失败: {}", err);
                 }
                 Some(login_response::Union::PeerInfo(_)) => {
-                    return Ok((stream, mode_label));
+                    return Ok(stream);
                 }
                 None => bail!("远端返回空的登录响应"),
             },
@@ -826,6 +877,50 @@ mod tests {
         ));
         assert!(!temporary_io(&anyhow!("连接超时")));
         assert!(!temporary_io(&anyhow!("未配对或认证失败")));
+    }
+
+    #[tokio::test]
+    async fn sharing_retries_transport_only_once() {
+        use std::future::ready;
+
+        let span = crate::diagnostics::Span::new("test");
+        let mut attempts = 0;
+        let result = retry_share_transport(&span, || {
+            attempts += 1;
+            let result = if attempts == 1 {
+                Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into())
+            } else {
+                Ok("connected")
+            };
+            ready(result)
+        })
+        .await;
+        assert_eq!(result.unwrap(), "connected");
+        assert_eq!(attempts, 2);
+
+        let mut attempts = 0;
+        let result = retry_share_transport(&span, || {
+            attempts += 1;
+            ready(Err::<(), _>(
+                std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
+            ))
+        })
+        .await;
+        assert!(temporary_io(&result.unwrap_err()));
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn sharing_does_not_retry_peer_identity_failure() {
+        let span = crate::diagnostics::Span::new("test");
+        let mut attempts = 0;
+        let result = retry_share_transport(&span, || {
+            attempts += 1;
+            std::future::ready(Err::<(), _>(anyhow!("远端身份签名校验失败")))
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
     }
 
     #[test]

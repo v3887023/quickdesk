@@ -6,8 +6,8 @@ use crate::{
     diagnostics::Span,
     launcher::{ConnPhase, Notify},
     protocol::{
-        host::{HostCallbacks, HostSessionInfo, SHARE_HOST},
-        tunnel::{login_forward, FramedPeerStream, PeerAuth},
+        host::{HostCallbacks, HostSessionInfo},
+        tunnel::{login_shared_desktop, FramedPeerStream, PeerAuth},
     },
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -223,16 +223,8 @@ pub async fn join(
         client_name: cfg.client_name.clone(),
         expected_peer_pk: Some(decode_key_32(&d.peer_pk_b64)?),
     };
-    let (mut stream, route) = login_forward(
-        span,
-        &cfg.server,
-        &cfg.my_id,
-        d.peer_id.trim(),
-        &auth,
-        (SHARE_HOST, 0),
-        true,
-    )
-    .await?;
+    let (mut stream, route) =
+        login_shared_desktop(span, &cfg.server, &cfg.my_id, d.peer_id.trim(), &auth).await?;
     notify(
         d.id.clone(),
         "等待对方同意".into(),
