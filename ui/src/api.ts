@@ -59,6 +59,8 @@ export const api = {
     theme: string;
     autostart: boolean;
   }) => invoke<void>("update_general_settings", params),
+  syncAutostartPath: () => invoke<void>("sync_autostart_path"),
+  openInstallDir: () => invoke<void>("open_install_dir"),
   addGroup: (name: string) => invoke<void>("add_group", { name }),
   renameGroup: (oldName: string, newName: string) =>
     invoke<void>("rename_group", { oldName, newName }),

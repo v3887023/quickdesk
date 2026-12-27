@@ -17,7 +17,7 @@ use crate::launcher::{
     ConnPhase, TunnelMap,
 };
 use crate::platform::{
-    apply_mstsc_options, is_host_service_installed, is_rdp_60fps_enabled,
+    apply_mstsc_options, get_user_autostart_info, is_host_service_installed, is_rdp_60fps_enabled,
     is_rdp_disconnect_guard_enabled, is_rdp_gpu_enabled, is_system_dark_mode,
     is_user_autostart_enabled, set_user_autostart, trim_process_working_set, RdpClientOptions,
 };
@@ -53,6 +53,10 @@ pub struct AppSnapshot {
     pub active_host_sessions: Vec<HostSessionInfo>,
     pub active_pair_code: Option<PairCodeInfo>,
     pub autostart_enabled: bool,
+    pub current_exe_path: String,
+    pub autostart_path: String,
+    pub autostart_path_mismatch: bool,
+    pub last_update_error: Option<String>,
     pub host_service_installed: bool,
     pub rdp_gpu_enabled: bool,
     pub rdp_60fps_enabled: bool,
@@ -72,6 +76,8 @@ pub struct RefreshResult {
 #[derive(Debug, Clone, Default)]
 pub struct SystemFlags {
     pub autostart_enabled: bool,
+    pub autostart_path: String,
+    pub autostart_path_mismatch: bool,
     pub host_service_installed: bool,
     pub rdp_gpu_enabled: bool,
     pub rdp_60fps_enabled: bool,
@@ -111,6 +117,8 @@ pub struct AppBackend {
     pub latest_update: Mutex<Option<UpdateInfo>>,
     pub update_checking: AtomicBool,
     pub update_installing: AtomicBool,
+    pub last_update_error: Mutex<Option<String>>,
+    current_exe_path: String,
     pub sys_flags: Mutex<SystemFlags>,
 }
 
@@ -158,13 +166,20 @@ impl AppBackend {
             latest_update: Mutex::new(None),
             update_checking: AtomicBool::new(false),
             update_installing: AtomicBool::new(false),
+            last_update_error: Mutex::new(None),
+            current_exe_path: std::env::current_exe()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             sys_flags: Mutex::new(SystemFlags::default()),
         }
     }
 
     pub fn refresh_system_flags(&self) {
+        let (autostart_enabled, autostart_path, matches) = get_user_autostart_info();
         let next = SystemFlags {
-            autostart_enabled: is_user_autostart_enabled(),
+            autostart_enabled,
+            autostart_path,
+            autostart_path_mismatch: autostart_enabled && !matches,
             host_service_installed: is_host_service_installed(),
             rdp_gpu_enabled: is_rdp_gpu_enabled(),
             rdp_60fps_enabled: is_rdp_60fps_enabled(),
@@ -202,6 +217,10 @@ impl AppBackend {
             active_host_sessions: self.active_host_sessions.lock().unwrap().clone(),
             active_pair_code,
             autostart_enabled: flags.autostart_enabled,
+            current_exe_path: self.current_exe_path.clone(),
+            autostart_path: flags.autostart_path,
+            autostart_path_mismatch: flags.autostart_path_mismatch,
+            last_update_error: self.last_update_error.lock().unwrap().clone(),
             host_service_installed: flags.host_service_installed,
             rdp_gpu_enabled: flags.rdp_gpu_enabled,
             rdp_60fps_enabled: flags.rdp_60fps_enabled,
@@ -1166,6 +1185,37 @@ pub fn save_server_settings(
 }
 
 #[tauri::command]
+pub fn sync_autostart_path(
+    app: AppHandle,
+    backend: State<'_, Arc<AppBackend>>,
+) -> Result<(), String> {
+    let result = if is_user_autostart_enabled() {
+        set_user_autostart(true).map_err(|e| e.to_string())
+    } else {
+        Err("开机自启未开启".to_string())
+    };
+    backend.refresh_system_flags();
+    emit_state_and_tray(&app, &backend);
+    result
+}
+
+#[tauri::command]
+pub fn open_install_dir() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
+        let dir = exe.parent().ok_or("无法定位程序目录")?;
+        std::process::Command::new("explorer.exe")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("打开目录失败: {}", e))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    Err("当前平台不支持打开安装目录".to_string())
+}
+
+#[tauri::command]
 pub fn update_general_settings(
     app: AppHandle,
     backend: State<'_, Arc<AppBackend>>,
@@ -1178,8 +1228,8 @@ pub fn update_general_settings(
     theme: String,
     autostart: bool,
 ) -> Result<(), String> {
-    let cur_auto = backend.sys_flags.lock().unwrap().autostart_enabled;
-    if autostart != cur_auto {
+    let flags = backend.sys_flags.lock().unwrap().clone();
+    if autostart != flags.autostart_enabled || (autostart && flags.autostart_path_mismatch) {
         set_user_autostart(autostart).map_err(|e| format!("{}", e))?;
         backend.refresh_system_flags();
     }

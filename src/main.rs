@@ -3,6 +3,7 @@
 mod commands;
 mod config;
 mod icon;
+mod install;
 mod launcher;
 mod platform;
 mod protocol;
@@ -483,6 +484,9 @@ fn main() {
     if let Some(pair_arg) = args.windows(2).find(|w| w[0] == "--pair").map(|w| w[1].clone()) {
         std::process::exit(run_pair_cli(&pair_arg));
     }
+    if install::maybe_bootstrap_to_canonical_exe(&args) {
+        std::process::exit(0);
+    }
 
     let start_minimized = args.iter().any(|a| a == "--minimized");
     let cfg = load_config();
@@ -534,6 +538,16 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 let back_read = flag_back.clone();
                 let _ = tokio::task::spawn_blocking(move || {
+                    #[cfg(windows)]
+                    if let Ok(exe) = std::env::current_exe() {
+                        if install::is_installed_mode(&exe) {
+                            platform::sync_user_autostart_if_mismatched();
+                            updater::cleanup_update_backup(&exe);
+                            *back_read.last_update_error.lock().unwrap() =
+                                updater::consume_last_update_error();
+                            let _ = install::ensure_start_menu_shortcut(&exe, false);
+                        }
+                    }
                     back_read.refresh_system_flags();
                 })
                 .await;
@@ -668,6 +682,8 @@ fn main() {
             commands::import_local_rustdesk,
             commands::save_server_settings,
             commands::update_general_settings,
+            commands::sync_autostart_path,
+            commands::open_install_dir,
             commands::add_group,
             commands::rename_group,
             commands::delete_group,

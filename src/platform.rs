@@ -1,3 +1,62 @@
+use anyhow::Context;
+use std::path::{Path, PathBuf};
+
+pub fn extract_exe_path_from_run_value(raw: &str) -> Option<PathBuf> {
+    let raw = raw.trim();
+    let path = if let Some(quoted) = raw.strip_prefix('"') {
+        quoted.split_once('"')?.0
+    } else {
+        // Legacy Run values can contain unquoted spaces before the .exe suffix.
+        let end = raw
+            .to_ascii_lowercase()
+            .match_indices(".exe")
+            .map(|(index, _)| index + 4)
+            .find(|&end| raw[end..].is_empty() || raw[end..].starts_with(char::is_whitespace))?;
+        &raw[..end]
+    };
+    (path.len() > 4 && path.to_ascii_lowercase().ends_with(".exe")).then(|| PathBuf::from(path))
+}
+
+pub fn get_user_autostart_info() -> (bool, String, bool) {
+    let Some(command) = get_user_autostart_command() else {
+        return (false, String::new(), false);
+    };
+    let Some(path) = extract_exe_path_from_run_value(&command) else {
+        return (true, String::new(), false);
+    };
+    let matches = crate::install::expected_autostart_exe()
+        .is_ok_and(|expected| crate::install::paths_equal_ignore_case(&path, &expected));
+    (true, path.to_string_lossy().into_owned(), matches)
+}
+
+pub fn is_user_autostart_enabled() -> bool {
+    get_user_autostart_command().is_some()
+}
+
+pub fn set_user_autostart(enabled: bool) -> anyhow::Result<()> {
+    let exe = enabled
+        .then(crate::install::expected_autostart_exe)
+        .transpose()
+        .context("获取程序路径失败")?;
+    win_impl::write_user_autostart(exe.as_deref())
+}
+
+pub(crate) fn sync_user_autostart_to(expected: &Path) -> bool {
+    let Some(command) = get_user_autostart_command() else {
+        return false;
+    };
+    if extract_exe_path_from_run_value(&command)
+        .is_some_and(|path| crate::install::paths_equal_ignore_case(&path, expected))
+    {
+        return false;
+    }
+    win_impl::write_user_autostart(Some(expected)).is_ok()
+}
+
+pub fn sync_user_autostart_if_mismatched() -> bool {
+    crate::install::expected_autostart_exe().is_ok_and(|exe| sync_user_autostart_to(&exe))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RdpClientOptions {
     pub hide_bar: bool,
@@ -64,7 +123,7 @@ pub fn patch_default_rdp_bytes(existing: Option<&[u8]>, opts: RdpClientOptions) 
 
 #[cfg(windows)]
 mod win_impl {
-    use anyhow::{anyhow, Context, Result};
+    use anyhow::{anyhow, Result};
     use std::ffi::OsStr;
     use std::fs::OpenOptions;
     use std::io::{Read, Seek, SeekFrom, Write};
@@ -77,7 +136,7 @@ mod win_impl {
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-        RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
+        RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ,
     };
 
     const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -147,29 +206,48 @@ mod win_impl {
         Ok(())
     }
 
-    pub fn is_user_autostart_enabled() -> bool {
+    pub fn get_user_autostart_command() -> Option<String> {
         let subkey = to_wide(RUN_SUBKEY);
         let val_name = to_wide(RUN_VALUE_NAME);
         unsafe {
             let mut hkey: HKEY = null_mut();
             let rc = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey);
             if rc != 0 {
-                return false;
+                return None;
             }
+            let mut bytes = 0;
+            let mut kind = 0;
             let qrc = RegQueryValueExW(
                 hkey,
                 val_name.as_ptr(),
                 null_mut(),
+                &mut kind,
                 null_mut(),
+                &mut bytes,
+            );
+            if qrc != 0 || !matches!(kind, REG_SZ | REG_EXPAND_SZ) {
+                let _ = RegCloseKey(hkey);
+                return None;
+            }
+            let mut data = vec![0u16; (bytes as usize).div_ceil(2)];
+            let qrc = RegQueryValueExW(
+                hkey,
+                val_name.as_ptr(),
                 null_mut(),
-                null_mut(),
+                &mut kind,
+                data.as_mut_ptr().cast(),
+                &mut bytes,
             );
             let _ = RegCloseKey(hkey);
-            qrc == 0
+            (qrc == 0).then(|| {
+                String::from_utf16_lossy(&data[..bytes as usize / 2])
+                    .trim_end_matches('\0')
+                    .to_owned()
+            })
         }
     }
 
-    pub fn set_user_autostart(enabled: bool) -> Result<()> {
+    pub(super) fn write_user_autostart(exe: Option<&std::path::Path>) -> Result<()> {
         let subkey = to_wide(RUN_SUBKEY);
         let val_name = to_wide(RUN_VALUE_NAME);
         unsafe {
@@ -178,8 +256,7 @@ mod win_impl {
             if rc != 0 {
                 return Err(anyhow!("打开启动项注册表失败 (code {})", rc));
             }
-            let op_res = if enabled {
-                let exe = std::env::current_exe().context("获取程序路径失败")?;
+            let op_res = if let Some(exe) = exe {
                 let cmd = format!("\"{}\" --minimized", exe.display());
                 let wide = to_wide(&cmd);
                 let byte_len = (wide.len() * 2) as u32;
@@ -362,11 +439,11 @@ mod win_impl {
         Ok(())
     }
 
-    pub fn is_user_autostart_enabled() -> bool {
-        false
+    pub fn get_user_autostart_command() -> Option<String> {
+        None
     }
 
-    pub fn set_user_autostart(_enabled: bool) -> Result<()> {
+    pub(super) fn write_user_autostart(_exe: Option<&std::path::Path>) -> Result<()> {
         Ok(())
     }
 
@@ -402,6 +479,43 @@ pub use win_impl::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_quoted_and_legacy_unquoted_run_paths() {
+        for (command, path) in [
+            (
+                r#" "J:\下载\quickdesk (1).exe" --minimized "#,
+                r"J:\下载\quickdesk (1).exe",
+            ),
+            (
+                r"C:\My Apps\QuickDesk.EXE --minimized",
+                r"C:\My Apps\QuickDesk.EXE",
+            ),
+            (
+                r"D:\dir.exe.bak\quickdesk.exe",
+                r"D:\dir.exe.bak\quickdesk.exe",
+            ),
+            (
+                r#" "C:\O'Brien\QuickDesk.exe" "#,
+                r"C:\O'Brien\QuickDesk.exe",
+            ),
+        ] {
+            assert_eq!(
+                extract_exe_path_from_run_value(command).as_deref(),
+                Some(Path::new(path))
+            );
+        }
+        for invalid in [
+            "",
+            " ",
+            "--minimized",
+            "no.exe.bak",
+            "\"bad.exe",
+            "\"bad.txt\"",
+        ] {
+            assert_eq!(extract_exe_path_from_run_value(invalid), None);
+        }
+    }
 
     fn decode_utf16le_bom(bytes: &[u8]) -> String {
         assert!(bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE);

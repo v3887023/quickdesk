@@ -286,7 +286,11 @@ pub fn stop_all_tunnels(tunnels: &TunnelMap) {
 
 /// Install or uninstall Windows startup task for `quickdesk.exe --agent` (triggers UAC).
 pub fn install_windows_agent_autostart(install: bool) -> Result<String> {
-    let exe = std::env::current_exe()?;
+    let exe = if install {
+        crate::install::expected_autostart_exe()?
+    } else {
+        std::env::current_exe()?
+    };
     let exe_str = exe.to_string_lossy().to_string();
     let script_path = std::env::temp_dir().join("quickdesk_agent_autostart.ps1");
     let script = if install {
@@ -307,15 +311,13 @@ schtasks.exe /Delete /F /TN "\QuickDesk\QuickDeskHostAgent" 2>$null
 "#
         .to_string()
     };
-    std::fs::write(&script_path, script)?;
+    crate::install::write_utf8_bom_file(&script_path, &script)?;
     let status = std::process::Command::new("powershell.exe")
+        .env("QD_ELEVATED_SCRIPT", &script_path)
         .args([
             "-NoProfile",
             "-Command",
-            &format!(
-                "Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}'",
-                script_path.display()
-            ),
+            r#"Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $env:QD_ELEVATED_SCRIPT + '"')"#,
         ])
         .status()?;
     let _ = std::fs::remove_file(&script_path);
@@ -331,15 +333,13 @@ schtasks.exe /Delete /F /TN "\QuickDesk\QuickDeskHostAgent" 2>$null
 
 fn run_elevated_ps_script(file_name: &str, script: &str) -> Result<()> {
     let script_path = std::env::temp_dir().join(file_name);
-    std::fs::write(&script_path, script)?;
+    crate::install::write_utf8_bom_file(&script_path, script)?;
     let status = std::process::Command::new("powershell.exe")
+        .env("QD_ELEVATED_SCRIPT", &script_path)
         .args([
             "-NoProfile",
             "-Command",
-            &format!(
-                "Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}'",
-                script_path.display()
-            ),
+            r#"Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $env:QD_ELEVATED_SCRIPT + '"')"#,
         ])
         .status()?;
     let _ = std::fs::remove_file(&script_path);

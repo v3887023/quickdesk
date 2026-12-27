@@ -117,6 +117,10 @@ export interface AppSnapshot {
   active_host_sessions: HostSessionInfo[];
   active_pair_code: PairCodeInfo | null;
   autostart_enabled: boolean;
+  current_exe_path: string;
+  autostart_path: string;
+  autostart_path_mismatch: boolean;
+  last_update_error: string | null;
   host_service_installed: boolean;
   rdp_gpu_enabled: boolean;
   rdp_60fps_enabled: boolean;

@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FolderOpen,
   Info,
   Monitor,
   Moon,
@@ -331,6 +332,55 @@ export function SettingsView({
                   ))}
                 </div>
               </div>
+
+              {snap.autostart_enabled && (
+                <div className="setting-row">
+                  <div>
+                    自启路径
+                    {snap.autostart_path_mismatch && (
+                      <span className="pill pill-amber" style={{ marginLeft: 8 }}>路径不一致</span>
+                    )}
+                    <div className="setting-path">{snap.autostart_path || "无法识别自启路径"}</div>
+                  </div>
+                  {snap.autostart_path_mismatch && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={async () => {
+                        try {
+                          await api.syncAutostartPath();
+                          onToast("success", "已对齐开机自启路径");
+                        } catch (e) {
+                          onToast("error", String(e));
+                        }
+                      }}
+                    >
+                      <RefreshCw size={13} /> 一键对齐
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="setting-row">
+                <div>
+                  安装位置
+                  <div className="setting-path">{snap.current_exe_path}</div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => api.openInstallDir().catch((e) => onToast("error", String(e)))}
+                >
+                  <FolderOpen size={14} /> 打开目录
+                </button>
+              </div>
+              {snap.last_update_error && (
+                <div className="setting-row">
+                  <div>
+                    <span style={{ color: "var(--pill-rose-fg)" }}>上次更新失败</span>
+                    <div className="setting-path">{snap.last_update_error}</div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </section>
