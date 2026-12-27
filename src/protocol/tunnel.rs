@@ -255,6 +255,24 @@ pub struct PairSuccess {
     pub peer_pk_b64: String,
 }
 
+async fn receive_handshake(
+    span: &crate::diagnostics::Span,
+    stream: &mut FramedPeerStream,
+) -> Result<Message> {
+    // A clean TCP FIN before the first message is still an incomplete handshake.
+    // Preserve the I/O kind for retry policy, without retrying bad identities or login.
+    Ok(stream
+        .recv_proto::<Message>(CONNECT_TIMEOUT)
+        .await?
+        .ok_or_else(|| {
+            span.mark("setup_peer_eof");
+            std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "远端在握手阶段断开了连接",
+            )
+        })?)
+}
+
 async fn establish_encrypted_peer(
     span: &crate::diagnostics::Span,
     server: &ServerConfig,
@@ -432,13 +450,7 @@ async fn establish_encrypted_peer(
 
     span.mark("handshake");
     // 3. Peer cryptographic handshake (SignedId -> PublicKey)
-    let first_msg = stream
-        .recv_proto::<Message>(CONNECT_TIMEOUT)
-        .await?
-        .ok_or_else(|| {
-            span.mark("setup_peer_eof");
-            anyhow!("远端在握手阶段断开了连接")
-        })?;
+    let first_msg = receive_handshake(span, &mut stream).await?;
 
     let signed_id = match first_msg.union {
         Some(message::Union::SignedId(s)) => s,
@@ -877,6 +889,32 @@ mod tests {
         ));
         assert!(!temporary_io(&anyhow!("连接超时")));
         assert!(!temporary_io(&anyhow!("未配对或认证失败")));
+    }
+
+    #[tokio::test]
+    async fn sharing_retries_clean_eof_before_first_handshake_message() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let peer = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            first.shutdown().await.unwrap();
+            let (second, _) = listener.accept().await.unwrap();
+            FramedPeerStream::new(second)
+                .send_proto(&Message {
+                    union: Some(message::Union::SignedId(SignedId::default())),
+                })
+                .await
+                .unwrap();
+        });
+        let span = crate::diagnostics::Span::new("test");
+        let result = retry_share_transport(&span, || async {
+            let mut stream = FramedPeerStream::new(TcpStream::connect(addr).await?);
+            receive_handshake(&span, &mut stream).await
+        })
+        .await
+        .unwrap();
+        assert!(matches!(result.union, Some(message::Union::SignedId(_))));
+        peer.await.unwrap();
     }
 
     #[tokio::test]
