@@ -118,15 +118,19 @@ fn once() -> Login {
 }
 
 #[test]
-fn quickrdp_requests_remote_animations_only_when_enabled() {
-    let mut config = AppConfig::default();
+fn quickrdp_requests_remote_animations_by_default_and_respects_opt_out() {
     let device = sample_dev("1080p_window", 0, 0, false);
-    for enabled in [false, true] {
-        assert_eq!(config.rdp_keep_animations, enabled);
+    for config in [
+        serde_json::from_str::<AppConfig>("{}").unwrap(),
+        AppConfig::default(),
+        serde_json::from_str::<AppConfig>(r#"{"rdp_keep_animations":false}"#).unwrap(),
+    ] {
         let args = quickrdp_args("127.0.0.1", 3389, &device, &once(), &config).unwrap();
-        assert_eq!(args.iter().any(|arg| arg == "--keep-animations"), enabled);
-        config.rdp_keep_animations = true;
+        assert_eq!(args.iter().any(|arg| arg == "--keep-animations"), config.rdp_keep_animations);
     }
+    assert!(serde_json::from_str::<AppConfig>("{}").unwrap().rdp_keep_animations);
+    assert!(AppConfig::default().rdp_keep_animations);
+    assert!(!serde_json::from_str::<AppConfig>(r#"{"rdp_keep_animations":false}"#).unwrap().rdp_keep_animations);
 }
 
 #[test]
