@@ -111,6 +111,11 @@
   font-size: 13px;
 }
 
+.settings-rdp-client {
+  width: auto;
+  max-width: 55%;
+}
+
 .setting-row:first-child {
   padding-top: 0;
 }

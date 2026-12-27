@@ -70,6 +70,8 @@ export const api = {
     theme: string;
     autostart: boolean;
   }) => invoke<void>("update_general_settings", params),
+  setDefaultRdpClient: (client: import("./types").RdpClient | null) =>
+    invoke<void>("set_default_rdp_client", { client }),
   addGroup: (name: string) => invoke<void>("add_group", { name }),
   renameGroup: (oldName: string, newName: string) =>
     invoke<void>("rename_group", { oldName, newName }),

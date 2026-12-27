@@ -69,6 +69,7 @@ export interface AppConfig {
   hide_rdp_bar: boolean;
   rdp_audio_mode: number;
   rdp_redirect_clipboard: boolean;
+  default_rdp_client?: RdpClient;
   theme: "system" | "light" | "dark" | string;
   groups: string[];
   window_width?: number;

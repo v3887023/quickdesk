@@ -1,8 +1,8 @@
 import type { DeviceConfig, RdpClient } from "../../types";
 import { dualPresets, isDual } from "../../rdp";
 
-export function initialRdp(device: DeviceConfig | null, lan: boolean) {
-  const client: RdpClient = device?.rdp_client ?? (!device && lan ? "quickrdp" : "mstsc");
+export function initialRdp(device: DeviceConfig | null, lan: boolean, preferredClient?: RdpClient) {
+  const client = device ? device.rdp_client ?? "mstsc" : preferredClient ?? (lan ? "quickrdp" : "mstsc");
   return {
     client,
     username: device?.rdp_username ?? "",

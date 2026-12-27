@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight, ClipboardPaste, X } from "lucide-react";
 import { api, isDevInstance, supportsQuickView } from "../../api";
-import type { DeviceConfig } from "../../types";
+import type { DeviceConfig, RdpClient } from "../../types";
 import { isLan, multimonNotice, validLanAddress } from "../../rdp";
 import { initialRdp, RdpFields } from "./RdpFields";
 
@@ -50,12 +50,14 @@ function SwitchRow({
 export function DeviceModal({
   editing,
   initialLan = false,
+  defaultRdpClient,
   existingGroups,
   onClose,
   onToast,
 }: {
   editing: DeviceConfig | null;
   initialLan?: boolean;
+  defaultRdpClient?: RdpClient;
   existingGroups: string[];
   onClose: () => void;
   onToast: (kind: "info" | "success" | "warn" | "error", msg: string) => void;
@@ -93,8 +95,8 @@ export function DeviceModal({
   const mode = quickView ? "quickview" : manualMode;
   const [address, setAddress] = useState(lan ? peerId : "");
   const [lanPort, setLanPort] = useState(lan && !wasQuickView ? remotePort : "3389");
-  const [lanRdp, setLanRdp] = useState(() => initialRdp(wasQuickView ? null : editing, true));
-  const [tunnelRdp, setTunnelRdp] = useState(() => initialRdp(editing, false));
+  const [lanRdp, setLanRdp] = useState(() => initialRdp(wasQuickView ? null : editing, true, defaultRdpClient));
+  const [tunnelRdp, setTunnelRdp] = useState(() => initialRdp(editing, false, defaultRdpClient));
   // QuickView 沿用 Mac 当前主屏，不携带 RDP 账号、域或分辨率。
   const rdp = quickView
     ? { ...initialRdp(null, false), preset: "", width: "", height: "" }

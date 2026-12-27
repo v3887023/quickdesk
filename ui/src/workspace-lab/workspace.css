@@ -341,7 +341,7 @@
 
 .lab-row {
   display: grid;
-  grid-template-columns: 1fr 2.6fr 1.1fr;
+  grid-template-columns: 1fr minmax(0, 2.4fr) minmax(120px, 1.25fr);
   align-items: center;
   gap: 12px;
 }
@@ -364,39 +364,44 @@
 }
 
 .lab-sizes :is(.input, .select),
-.lab-scale .input {
+.lab-scale :is(.input, .select) {
   text-align: center;
   min-width: 0;
   padding-inline: 2px;
 }
 
-.lab-sizes .select {
+.lab-display .select {
   padding-right: 18px;
   background-position: right 6px center;
 }
 
+.lab-display .select option {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
 .lab-scale {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 68px;
+  align-items: center;
+  gap: 8px;
+}
+
+.lab-scale-value {
   position: relative;
+  min-width: 0;
 }
 
-.lab-scale .input {
-  padding-right: 48px;
+.lab-scale-value .input {
+  padding-right: 13px;
 }
 
-.lab-scale span {
+.lab-scale-value span {
   position: absolute;
-  right: 36px;
-  top: 8px;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
   pointer-events: none;
-}
-
-.lab-scale .select {
-  position: absolute;
-  inset: 0 0 0 auto;
-  width: 32px;
-  padding: 0;
-  background-color: transparent;
-  border-color: transparent;
 }
 
 .lab-display .modal-foot .btn {
@@ -412,7 +417,8 @@
   .lab-display .rdp-target { gap: 6px; padding: 9px; }
   .lab-display .os-tile { display: none; }
   .lab-display .mode-tabs { width: 120px; }
-  .lab-row { grid-template-columns: 85px 1fr 84px; gap: 5px; }
+  .lab-row { grid-template-columns: 72px minmax(0, 1fr) 103px; gap: 5px; }
   .lab-row .pill { padding: 2px 4px; margin: 0; }
   .lab-sizes { gap: 3px; }
+  .lab-scale { grid-template-columns: minmax(0, 1fr) 56px; gap: 3px; }
 }

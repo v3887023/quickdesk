@@ -49,9 +49,9 @@ function ScreenRow({ index, row, change }: { index: number; row: Row; change: (p
       </select>
     </div>
     <div className="lab-scale">
-      {input("scale", "缩放百分比")}<span>%</span>
+      <div className="lab-scale-value">{input("scale", "缩放百分比")}<span>%</span></div>
       <select className="select" aria-label={label + " 常用缩放比例"} value="" onChange={e => change({ scale: e.target.value })}>
-        <option value="" disabled hidden />
+        <option value="" disabled hidden>预设</option>
         {scales.map(s => <option value={s} key={s}>{s}%</option>)}
       </select>
     </div>

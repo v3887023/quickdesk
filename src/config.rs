@@ -186,6 +186,8 @@ pub struct AppConfig {
     pub rdp_audio_mode: u8,
     #[serde(default = "default_true")]
     pub rdp_redirect_clipboard: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_rdp_client: Option<crate::rdp::Client>,
     /// 保留远端系统动画（仅 QuickRDP 生效；默认沿用原性能标志）。
     #[serde(default)]
     pub rdp_keep_animations: bool,
@@ -265,6 +267,7 @@ impl Default for AppConfig {
             hide_rdp_bar: false,
             rdp_audio_mode: 0,
             rdp_redirect_clipboard: true,
+            default_rdp_client: None,
             rdp_keep_animations: false,
             #[cfg(all(windows, feature = "tauri-workspace"))]
             workspace_shortcuts:serde_json::Value::Null,

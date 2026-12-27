@@ -16,7 +16,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { api, formatReleaseNotes, isDevInstance } from "../api";
-import type { AppSnapshot, UpdateProgress } from "../types";
+import type { AppSnapshot, RdpClient, UpdateProgress } from "../types";
 
 export type SettingsSection = "general" | "server" | "tools" | "about";
 
@@ -254,6 +254,21 @@ export function SettingsView({
                   开发版使用独立配置，仅用于主控测试。已关闭开机自启、版本更新和本机 RDP 设置修改。
                 </p>
               )}
+              <label className="setting-row">
+                <span>新设备默认 RDP 客户端</span>
+                <select className="select settings-rdp-client" value={snap.config.default_rdp_client ?? ""}
+                  onChange={async e => {
+                    try {
+                      await api.setDefaultRdpClient((e.target.value || null) as RdpClient | null);
+                    } catch (error) {
+                      onToast("error", String(error));
+                    }
+                  }}>
+                  <option value="">按连接方式</option>
+                  <option value="quickrdp">QuickRDP</option>
+                  <option value="mstsc">系统远程桌面 (mstsc)</option>
+                </select>
+              </label>
               {[
                 {
                   label: "关闭窗口时最小化到托盘",

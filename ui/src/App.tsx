@@ -375,6 +375,7 @@ export function App() {
       {deviceModal.open && (
         <DeviceModal
           initialLan={deviceModal.lan}
+          defaultRdpClient={snap?.config.default_rdp_client}
           editing={deviceModal.editing}
           existingGroups={existingGroups}
           onClose={() => setDeviceModal({ open: false, editing: null })}

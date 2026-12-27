@@ -214,7 +214,7 @@ pub async fn pair_device(
             local_port,
             force_relay,
             rdp_preset: "2k_fullscreen".to_string(),
-            rdp_client: Default::default(),
+            rdp_client: g.default_rdp_client.unwrap_or_default(),
             rdp_username: String::new(),
             rdp_domain: String::new(),
             rdp_width: 0,

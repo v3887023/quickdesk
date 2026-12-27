@@ -417,6 +417,7 @@ fn main() {
             commands::import_local_rustdesk,
             commands::save_server_settings,
             commands::update_general_settings,
+            commands::set_default_rdp_client,
             commands::add_group,
             commands::rename_group,
             commands::delete_group,

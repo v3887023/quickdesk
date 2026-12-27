@@ -162,6 +162,25 @@ pub fn update_general_settings(
 }
 
 #[tauri::command]
+pub fn set_default_rdp_client(
+    app: AppHandle,
+    backend: State<'_, Arc<AppBackend>>,
+    client: Option<crate::rdp::Client>,
+) -> Result<(), String> {
+    {
+        let mut config = backend.config.lock().unwrap();
+        let previous = config.default_rdp_client;
+        config.default_rdp_client = client;
+        if let Err(error) = save_config(&config) {
+            config.default_rdp_client = previous;
+            return Err(error.to_string());
+        }
+    }
+    emit_state_and_tray(&app, &backend);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn read_clipboard() -> Result<String, String> {
     crate::edition::require_standard()?;
     crate::platform::read_clipboard_text().map_err(|e| format!("{}", e))
