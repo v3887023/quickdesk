@@ -14,9 +14,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.quickdesk.androiddev.desktop.DesktopView
+import com.quickdesk.androiddev.home.QdIcon
+import com.quickdesk.androiddev.home.qdIcon
 import kotlin.math.max
 import kotlin.math.min
 
@@ -143,18 +146,16 @@ internal class VirtualMouseView(
             }
             elevation = dpf(4f)
         }
-        val wheelUp = TextView(context).apply {
-            text = "▲"
-            textSize = 11f
-            setTextColor(0xff334155.toInt())
-            gravity = Gravity.CENTER
+        val wheelUp = FrameLayout(context).apply {
+            addView(ImageView(context).apply {
+                setImageDrawable(qdIcon(context, QdIcon.CHEVRON_UP, 0xff334155.toInt()))
+            }, LayoutParams(dp(14f), dp(14f)).apply { gravity = Gravity.CENTER })
             setOnTouchListener { v, event -> handleWheelTouch(v, event, -90) }
         }
-        val wheelDown = TextView(context).apply {
-            text = "▼"
-            textSize = 11f
-            setTextColor(0xff334155.toInt())
-            gravity = Gravity.CENTER
+        val wheelDown = FrameLayout(context).apply {
+            addView(ImageView(context).apply {
+                setImageDrawable(qdIcon(context, QdIcon.CHEVRON_DOWN, 0xff334155.toInt()))
+            }, LayoutParams(dp(14f), dp(14f)).apply { gravity = Gravity.CENTER })
             setOnTouchListener { v, event -> handleWheelTouch(v, event, 90) }
         }
         wheelPill.addView(wheelUp, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -196,16 +197,15 @@ internal class VirtualMouseView(
                 }
             }
         }
-        val handlePill = TextView(context).apply {
-            text = "="
-            textSize = 15f
-            setTextColor(0xff334155.toInt())
-            gravity = Gravity.CENTER
+        val handlePill = FrameLayout(context).apply {
             background = GradientDrawable().apply {
                 setColor(Color.WHITE)
                 cornerRadius = dpf(10f)
                 setStroke(dp(1.5f), 0xff64748b.toInt())
             }
+            addView(ImageView(context).apply {
+                setImageDrawable(qdIcon(context, QdIcon.GRIP, 0xff475569.toInt()))
+            }, LayoutParams(dp(16f), dp(16f)).apply { gravity = Gravity.CENTER })
         }
         dragPad.addView(handlePill, LayoutParams(dp(30f), dp(28f)).apply { gravity = Gravity.CENTER })
         bodyContainer.addView(
@@ -213,16 +213,15 @@ internal class VirtualMouseView(
             LayoutParams(bodyWidth, bodyHeight - topHalfH).apply { topMargin = topHalfH }
         )
 
-        val closeBtn = TextView(context).apply {
-            text = "✕"
-            textSize = 14f
-            setTextColor(0xfff8fafc.toInt())
-            gravity = Gravity.CENTER
+        val closeBtn = FrameLayout(context).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(0xD814181F.toInt())
                 setStroke(dp(1f), 0x40FFFFFF)
             }
+            addView(ImageView(context).apply {
+                setImageDrawable(qdIcon(context, QdIcon.CLOSE, 0xfff8fafc.toInt()))
+            }, LayoutParams(dp(14f), dp(14f)).apply { gravity = Gravity.CENTER })
             setOnClickListener { onCollapse() }
         }
         addView(

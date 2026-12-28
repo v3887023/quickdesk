@@ -5,11 +5,14 @@ import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.quickdesk.androiddev.RdpBridge
 import com.quickdesk.androiddev.desktop.DesktopView
 import com.quickdesk.androiddev.desktop.DirectImeView
+import com.quickdesk.androiddev.home.QdIcon
+import com.quickdesk.androiddev.home.qdIcon
 import com.quickdesk.androiddev.session.DisplayPreferences
 
 /**
@@ -39,8 +42,8 @@ internal class SessionHudController(
     private val readonlyBadge: TextView
     private val reconnectBanner: LinearLayout
     private val reconnectText: TextView
-    private val floatingBall: TextView
-    private val vmouseMini: TextView
+    private val floatingBall: FrameLayout
+    private val vmouseMini: FrameLayout
     private val virtualMouseView: VirtualMouseView
     private val drawerScrim: View
     private val rightDrawer: RightDrawerView
@@ -49,6 +52,9 @@ internal class SessionHudController(
     private var vmouseEnabled = false
     private var vmouseExpanded = false
     private var kbdOpen = false
+    private var currentImeBottomPx = 0
+    private var currentKbdBarHeightPx = 0
+    private val fadeBallsRunnable = Runnable { fadeBalls(0.42f) }
 
     init {
         hostContainer.addView(overlayRoot, FrameLayout.LayoutParams(-1, -1))
@@ -68,6 +74,7 @@ internal class SessionHudController(
                 if (vmouseExpanded) {
                     virtualMouseView.post { virtualMouseView.ensurePlaced() }
                 }
+                wakeBalls(true)
             }
         }
 
@@ -111,14 +118,18 @@ internal class SessionHudController(
             }
         )
 
-        val ballSize = metrics.dp(44f)
-        floatingBall = TextView(context).apply {
-            text = "⚙"
-            textSize = 18f
-            setTextColor(0xFFF8FAFC.toInt())
-            gravity = Gravity.CENTER
-            background = metrics.circleDrawable(0xCC181C24.toInt(), 0x40FFFFFF)
+        val ballSize = metrics.dp(42f)
+        floatingBall = FrameLayout(context).apply {
+            background = metrics.circleDrawable(0xB8141820.toInt(), 0x38FFFFFF)
             elevation = metrics.dpf(8f)
+            addView(
+                ImageView(context).apply {
+                    setImageDrawable(qdIcon(context, QdIcon.SLIDERS, 0xFFF1F5F9.toInt()))
+                },
+                FrameLayout.LayoutParams(metrics.dp(20f), metrics.dp(20f)).apply {
+                    gravity = Gravity.CENTER
+                }
+            )
         }
         overlayRoot.addView(
             floatingBall,
@@ -128,26 +139,41 @@ internal class SessionHudController(
                 marginEnd = metrics.dp(14f)
             }
         )
-        DraggableBallHelper.attach(floatingBall, overlayRoot, metrics) { openDrawer(true) }
+        DraggableBallHelper.attach(
+            ball = floatingBall,
+            boundsView = overlayRoot,
+            metrics = metrics,
+            onInteractionStart = { wakeBalls(reschedule = false) },
+            onInteractionEnd = { wakeBalls(reschedule = true) }
+        ) { openDrawer(true) }
 
-        vmouseMini = TextView(context).apply {
-            text = "🖱"
-            textSize = 17f
-            setTextColor(0xFF0F172A.toInt())
-            gravity = Gravity.CENTER
-            background = metrics.circleDrawable(0xFFF8FAFC.toInt(), 0x400F172A)
+        vmouseMini = FrameLayout(context).apply {
+            background = metrics.circleDrawable(0xCC141820.toInt(), 0x40FFFFFF)
             elevation = metrics.dpf(8f)
             visibility = View.GONE
+            addView(
+                ImageView(context).apply {
+                    setImageDrawable(qdIcon(context, QdIcon.MOUSE, 0xFFF8FAFC.toInt()))
+                },
+                FrameLayout.LayoutParams(metrics.dp(20f), metrics.dp(20f)).apply {
+                    gravity = Gravity.CENTER
+                }
+            )
         }
         overlayRoot.addView(
             vmouseMini,
             FrameLayout.LayoutParams(ballSize, ballSize).apply {
-                gravity = Gravity.BOTTOM or Gravity.END
-                bottomMargin = metrics.dp(16f)
-                marginEnd = metrics.dp(16f)
+                gravity = Gravity.CENTER_VERTICAL or Gravity.END
+                marginEnd = metrics.dp(14f)
             }
         )
-        DraggableBallHelper.attach(vmouseMini, overlayRoot, metrics) {
+        DraggableBallHelper.attach(
+            ball = vmouseMini,
+            boundsView = overlayRoot,
+            metrics = metrics,
+            onInteractionStart = { wakeBalls(reschedule = false) },
+            onInteractionEnd = { wakeBalls(reschedule = true) }
+        ) {
             vmouseExpanded = true
             vmouseMini.visibility = View.GONE
             virtualMouseView.visibility = View.VISIBLE
@@ -159,20 +185,39 @@ internal class SessionHudController(
             virtualMouseView.stopScrolling()
             virtualMouseView.visibility = View.GONE
             desktopView.clearVirtualMouseOffset()
-            if (vmouseEnabled) vmouseMini.visibility = View.VISIBLE
+            if (vmouseEnabled) {
+                vmouseMini.visibility = View.VISIBLE
+                wakeBalls(true)
+            }
         }.apply { visibility = View.GONE }
         overlayRoot.addView(virtualMouseView)
 
-        keyboardBar = KeyboardBarView(context, metrics) { toggleKeyboard(false) }.apply {
+        keyboardBar = KeyboardBarView(
+            context = context,
+            metrics = metrics,
+            onRequestIme = { showIme ->
+                val imm = context.getSystemService(InputMethodManager::class.java)
+                if (showIme) {
+                    directImeView.requestFocus()
+                    directImeView.post { imm.showSoftInput(directImeView, InputMethodManager.SHOW_IMPLICIT) }
+                } else {
+                    imm.hideSoftInputFromWindow(directImeView.windowToken, 0)
+                }
+            },
+            onHeightChanged = { h ->
+                if (currentKbdBarHeightPx != h) {
+                    currentKbdBarHeightPx = h
+                    syncDesktopImeLift()
+                }
+            },
+            onHide = { toggleKeyboard(false) }
+        ).apply {
             visibility = View.GONE
         }
         overlayRoot.addView(
             keyboardBar,
             FrameLayout.LayoutParams(-1, -2).apply {
                 gravity = Gravity.BOTTOM
-                leftMargin = metrics.dp(10f)
-                rightMargin = metrics.dp(10f)
-                bottomMargin = metrics.dp(10f)
             }
         )
 
@@ -218,7 +263,10 @@ internal class SessionHudController(
 
     fun showSessionHud(show: Boolean) {
         overlayRoot.visibility = if (show) View.VISIBLE else View.GONE
-        if (!show) {
+        if (show) {
+            wakeBalls(true)
+        } else {
+            overlayRoot.removeCallbacks(fadeBallsRunnable)
             openDrawer(false)
             toggleKeyboard(false)
             setVirtualMouseEnabled(false)
@@ -272,6 +320,7 @@ internal class SessionHudController(
         drawerScrim.visibility = if (open) View.VISIBLE else View.GONE
         rightDrawer.visibility = if (open) View.VISIBLE else View.GONE
         floatingBall.visibility = if (open) View.GONE else View.VISIBLE
+        if (!open) wakeBalls(true)
     }
 
     fun handleBackPress(): Boolean {
@@ -313,19 +362,58 @@ internal class SessionHudController(
             vmouseMini.visibility = View.GONE
         } else {
             vmouseMini.visibility = if (vmouseExpanded) View.GONE else View.VISIBLE
+            wakeBalls(true)
         }
+    }
+
+    fun onImeInsetChanged(imeBottomPx: Int) {
+        currentImeBottomPx = imeBottomPx.coerceAtLeast(0)
+        val lp = keyboardBar.layoutParams as? FrameLayout.LayoutParams
+        if (lp != null) {
+            val targetMargin = if (kbdOpen) currentImeBottomPx else 0
+            if (lp.bottomMargin != targetMargin) {
+                lp.bottomMargin = targetMargin
+                keyboardBar.layoutParams = lp
+            }
+        }
+        syncDesktopImeLift()
+    }
+
+    private fun syncDesktopImeLift() {
+        val totalBottom = if (kbdOpen) currentImeBottomPx + currentKbdBarHeightPx else 0
+        desktopView.setImeBottomInset(totalBottom)
+    }
+
+    private fun wakeBalls(reschedule: Boolean) {
+        overlayRoot.removeCallbacks(fadeBallsRunnable)
+        floatingBall.animate().alpha(1f).setDuration(120L).start()
+        vmouseMini.animate().alpha(1f).setDuration(120L).start()
+        if (reschedule && overlayRoot.visibility == View.VISIBLE) {
+            overlayRoot.postDelayed(fadeBallsRunnable, 3000L)
+        }
+    }
+
+    private fun fadeBalls(targetAlpha: Float) {
+        if (overlayRoot.visibility != View.VISIBLE || rightDrawer.visibility == View.VISIBLE) return
+        floatingBall.animate().alpha(targetAlpha).setDuration(260L).start()
+        vmouseMini.animate().alpha(targetAlpha).setDuration(260L).start()
     }
 
     private fun toggleKeyboard(open: Boolean) {
         kbdOpen = open
-        keyboardBar.visibility = if (open) View.VISIBLE else View.GONE
-        val imm = context.getSystemService(InputMethodManager::class.java)
         if (open) {
-            directImeView.requestFocus()
-            directImeView.post { imm.showSoftInput(directImeView, InputMethodManager.SHOW_IMPLICIT) }
+            keyboardBar.visibility = View.VISIBLE
+            onImeInsetChanged(currentImeBottomPx)
+            keyboardBar.openInMode(KeyboardBarView.Mode.IME)
+            syncDesktopImeLift()
         } else {
             keyboardBar.resetModifiers()
+            keyboardBar.visibility = View.GONE
+            currentKbdBarHeightPx = 0
+            val imm = context.getSystemService(InputMethodManager::class.java)
             imm.hideSoftInputFromWindow(directImeView.windowToken, 0)
+            onImeInsetChanged(currentImeBottomPx)
+            syncDesktopImeLift()
         }
     }
 }

@@ -60,6 +60,9 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
     private var extraPanY = 0f
     private var vmTipMaxX = 0f
     private var vmTipMaxY = 0f
+    private var imeBottomInsetPx = 0
+    private var imeLiftY = 0f
+    private var imeLiftAnimator: ValueAnimator? = null
 
     var sessionActive: Boolean = false
         set(value) {
@@ -314,6 +317,10 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         pendingScheduledSpec = null
         pointerGenSynced = -1
         cancelZoomBounce()
+        imeLiftAnimator?.cancel()
+        imeLiftAnimator = null
+        imeBottomInsetPx = 0
+        imeLiftY = 0f
         zoom = 1f
         panX = 0f
         panY = 0f
@@ -350,6 +357,10 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
 
     fun resetZoom() {
         cancelZoomBounce()
+        imeLiftAnimator?.cancel()
+        imeLiftAnimator = null
+        imeBottomInsetPx = 0
+        imeLiftY = 0f
         zoom = 1f
         panX = 0f
         panY = 0f
@@ -386,6 +397,37 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         vmTipMaxX = 0f
         vmTipMaxY = 0f
         applyTextureTransform()
+    }
+
+    fun setImeBottomInset(bottomPx: Int) {
+        val clamped = bottomPx.coerceAtLeast(0)
+        if (clamped == imeBottomInsetPx && (clamped > 0 || imeLiftY == 0f)) return
+        imeBottomInsetPx = clamped
+        val targetLift = if (clamped <= 0 || desktopWidth <= 0 || desktopHeight <= 0 || width <= 0 || height <= 0) {
+            0f
+        } else {
+            val fit = min(width.toFloat() / desktopWidth, height.toFloat() / desktopHeight)
+            val h = desktopHeight * fit * zoom
+            val naturalBottom = (height + h) / 2f + panY + extraPanY
+            val visibleBottom = (height - clamped).toFloat()
+            val needed = max(0f, naturalBottom - visibleBottom)
+            -min(needed, height * 0.65f)
+        }
+        imeLiftAnimator?.cancel()
+        if (kotlin.math.abs(targetLift - imeLiftY) < 0.5f) {
+            imeLiftY = targetLift
+            applyTextureTransform()
+            return
+        }
+        imeLiftAnimator = ValueAnimator.ofFloat(imeLiftY, targetLift).apply {
+            duration = 180L
+            interpolator = DecelerateInterpolator(2f)
+            addUpdateListener { anim ->
+                imeLiftY = anim.animatedValue as Float
+                applyTextureTransform()
+            }
+            start()
+        }
     }
 
     fun stepVirtualMousePan(
@@ -586,6 +628,9 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         cancelZoomBounce()
+        imeLiftAnimator?.cancel()
+        imeLiftAnimator = null
+        imeLiftY = 0f
         extraPanX = 0f
         extraPanY = 0f
         applyTextureTransform()
@@ -601,8 +646,10 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         val h = desktopHeight * fit * zoom
         val maxX = max(0f, (w - width) / 2f)
         val maxY = max(0f, (h - height) / 2f)
-        panX = clamp(panX, -maxX, maxX)
-        panY = clamp(panY, -maxY, maxY)
+        val overscrollX = if (zoom > 1.01f) min(width * 0.16f, 96f * density) else 0f
+        val overscrollY = if (zoom > 1.01f) min(height * 0.22f, 110f * density) else 0f
+        panX = clamp(panX, -(maxX + overscrollX), maxX + overscrollX)
+        panY = clamp(panY, -(maxY + overscrollY), maxY + overscrollY)
         val rightLimit = min(width.toFloat(), (width + w) / 2f)
         val bottomLimit = min(height.toFloat(), (height + h) / 2f)
         val maxExtraX = if (vmTipMaxX > 0f) max(0f, rightLimit - vmTipMaxX) else 0f
@@ -610,7 +657,7 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         extraPanX = clamp(extraPanX, -maxExtraX, 0f)
         extraPanY = clamp(extraPanY, -maxExtraY, 0f)
         val left = (width - w) / 2f + panX + extraPanX
-        val top = (height - h) / 2f + panY + extraPanY
+        val top = (height - h) / 2f + panY + extraPanY + imeLiftY
         imageArea.set(left, top, left + w, top + h)
     }
 

@@ -142,7 +142,25 @@ internal enum class QdIcon {
     TRASH,
     IMPORT_FILE,
     LAN,
-    CHEVRON_RIGHT
+    CHEVRON_RIGHT,
+    SLIDERS,
+    MOUSE,
+    POWER,
+    ROTATE_CW,
+    EYE,
+    SCAN,
+    KEYBOARD,
+    APP_WINDOW,
+    CHEVRON_LEFT,
+    CHEVRON_UP,
+    CHEVRON_DOWN,
+    GRIP,
+    BACKSPACE,
+    RETURN,
+    ARROW_UP,
+    ARROW_DOWN,
+    ARROW_LEFT,
+    ARROW_RIGHT
 }
 
 internal fun qdRounded(
@@ -240,6 +258,24 @@ internal fun qdIcon(context: Context, icon: QdIcon, color: Int): Drawable? {
         QdIcon.IMPORT_FILE -> R.drawable.ic_qd_import_file
         QdIcon.LAN -> R.drawable.ic_qd_lan
         QdIcon.CHEVRON_RIGHT -> R.drawable.ic_qd_chevron_right
+        QdIcon.SLIDERS -> R.drawable.ic_qd_sliders
+        QdIcon.MOUSE -> R.drawable.ic_qd_mouse
+        QdIcon.POWER -> R.drawable.ic_qd_power
+        QdIcon.ROTATE_CW -> R.drawable.ic_qd_rotate_cw
+        QdIcon.EYE -> R.drawable.ic_qd_eye
+        QdIcon.SCAN -> R.drawable.ic_qd_scan
+        QdIcon.KEYBOARD -> R.drawable.ic_qd_keyboard
+        QdIcon.APP_WINDOW -> R.drawable.ic_qd_app_window
+        QdIcon.CHEVRON_LEFT -> R.drawable.ic_qd_chevron_left
+        QdIcon.CHEVRON_UP -> R.drawable.ic_qd_chevron_up
+        QdIcon.CHEVRON_DOWN -> R.drawable.ic_qd_chevron_down
+        QdIcon.GRIP -> R.drawable.ic_qd_grip
+        QdIcon.BACKSPACE -> R.drawable.ic_qd_backspace
+        QdIcon.RETURN -> R.drawable.ic_qd_return
+        QdIcon.ARROW_UP -> R.drawable.ic_qd_arrow_up
+        QdIcon.ARROW_DOWN -> R.drawable.ic_qd_arrow_down
+        QdIcon.ARROW_LEFT -> R.drawable.ic_qd_arrow_left
+        QdIcon.ARROW_RIGHT -> R.drawable.ic_qd_arrow_right
     }
     val raw = ContextCompat.getDrawable(context, resId) ?: return null
     val wrapped = DrawableCompat.wrap(raw.mutate())

@@ -12,6 +12,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -140,7 +141,9 @@ class MainActivity : AppCompatActivity() {
             val globalPrefs = DisplayPreferences.load(this)
             applyOrientationPreference(globalPrefs.orientationMode, inSession = false)
             hud.syncDisplayPreferences(globalPrefs, null, false)
+            hud.onImeInsetChanged(0)
             homeView.visibility = View.VISIBLE
+            ViewCompat.requestApplyInsets(root)
             setImmersiveSystemBars(false)
             devices = runCatching { DeviceStore.loadAll(this) }.getOrDefault(devices)
             homeView.updateDevices(devices, onlineStates)
@@ -226,6 +229,18 @@ class MainActivity : AppCompatActivity() {
             onCheckUpdate = { checkForAppUpdate(manual = true) }
         )
         root.addView(homeView, FrameLayout.LayoutParams(-1, -1))
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val navBottom = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
+            if (session.inSession) {
+                homeView.setPadding(0, 0, 0, 0)
+                hud.onImeInsetChanged(imeBottom)
+            } else {
+                hud.onImeInsetChanged(0)
+                homeView.setPadding(0, 0, 0, maxOf(0, imeBottom - navBottom))
+            }
+            insets
+        }
         setImmersiveSystemBars(false)
 
         devices = runCatching { DeviceStore.loadAll(this) }.getOrDefault(emptyList())

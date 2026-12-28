@@ -10,7 +10,14 @@ import kotlin.math.min
  * Reusable edge-snapping draggable floating ball touch helper.
  */
 internal object DraggableBallHelper {
-    fun attach(ball: View, boundsView: View, metrics: UiMetrics, onTap: () -> Unit) {
+    fun attach(
+        ball: View,
+        boundsView: View,
+        metrics: UiMetrics,
+        onInteractionStart: (() -> Unit)? = null,
+        onInteractionEnd: (() -> Unit)? = null,
+        onTap: () -> Unit
+    ) {
         var downRawX = 0f
         var downRawY = 0f
         var startTx = 0f
@@ -21,6 +28,7 @@ internal object DraggableBallHelper {
         ball.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    onInteractionStart?.invoke()
                     downRawX = event.rawX
                     downRawY = event.rawY
                     startTx = v.translationX
@@ -61,9 +69,13 @@ internal object DraggableBallHelper {
                             }
                         }
                     }
+                    onInteractionEnd?.invoke()
                     true
                 }
-                MotionEvent.ACTION_CANCEL -> true
+                MotionEvent.ACTION_CANCEL -> {
+                    onInteractionEnd?.invoke()
+                    true
+                }
                 else -> false
             }
         }

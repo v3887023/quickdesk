@@ -8,8 +8,11 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.quickdesk.androiddev.home.QdIcon
+import com.quickdesk.androiddev.home.qdIcon
 
 internal class UiMetrics(context: Context) {
     val density = context.resources.displayMetrics.density
@@ -68,21 +71,49 @@ internal class UiMetrics(context: Context) {
             }
         }
 
-    fun makeTile(context: Context, icon: String, label: String, danger: Boolean, onClick: () -> Unit): TextView =
-        TextView(context).apply {
-            text = "$icon\n$label"
-            textSize = 10f
-            gravity = Gravity.CENTER
-            isClickable = true
-            isFocusable = true
-            setTextColor(if (danger) 0xFFFCA5A5.toInt() else 0xFFE2E8F0.toInt())
+    fun makeTile(context: Context, icon: QdIcon, label: String, danger: Boolean, onClick: () -> Unit): IconTileView {
+        val fg = if (danger) 0xFFFCA5A5.toInt() else 0xFFE2E8F0.toInt()
+        return IconTileView(context, this, icon, label, fg).apply {
             background = darkRipple(roundedDrawable(0x14FFFFFF, 0x16FFFFFF, 12f), 12f)
-            setPadding(dp(4f), dp(8f), dp(4f), dp(8f))
             setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 onClick()
             }
         }
+    }
+}
+
+internal class IconTileView(
+    context: Context,
+    metrics: UiMetrics,
+    private val icon: QdIcon,
+    label: String,
+    initialColor: Int
+) : LinearLayout(context) {
+    private val iconView = ImageView(context).apply {
+        setImageDrawable(qdIcon(context, icon, initialColor))
+    }
+    private val labelView = TextView(context).apply {
+        text = label
+        textSize = 10f
+        gravity = Gravity.CENTER
+        setTextColor(initialColor)
+    }
+
+    init {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER
+        isClickable = true
+        isFocusable = true
+        setPadding(metrics.dp(4f), metrics.dp(8f), metrics.dp(4f), metrics.dp(8f))
+        addView(iconView, LayoutParams(metrics.dp(17f), metrics.dp(17f)))
+        addView(labelView, LayoutParams(-2, -2).apply { topMargin = metrics.dp(4f) })
+    }
+
+    fun setColors(color: Int) {
+        iconView.setImageDrawable(qdIcon(context, icon, color))
+        labelView.setTextColor(color)
+    }
 }
 
 internal fun TextView.withEndMargin(px: Int): TextView {

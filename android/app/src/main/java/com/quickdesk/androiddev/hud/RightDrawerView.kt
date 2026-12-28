@@ -8,9 +8,12 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.quickdesk.androiddev.home.QdIcon
+import com.quickdesk.androiddev.home.qdIcon
 import com.quickdesk.androiddev.session.DisplayPreferences
 
 internal class RightDrawerView(
@@ -33,7 +36,7 @@ internal class RightDrawerView(
 ) : LinearLayout(context) {
 
     private val statusChip: TextView
-    private val readonlyTile: TextView
+    private val readonlyTile: IconTileView
     private val touchSegBtn: TextView
     private val pointerSegBtn: TextView
     private val vmouseSwitchBtn: TextView
@@ -44,7 +47,7 @@ internal class RightDrawerView(
 
     private val cardScroll: ScrollView
     private val rail: LinearLayout
-    private val railButtons: List<TextView>
+    private val railButtons: List<LinearLayout>
     private var isPortraitLayout: Boolean? = null
     private var currentPrefs: DisplayPreferences = initialDisplayPrefs
 
@@ -86,17 +89,17 @@ internal class RightDrawerView(
             orientation = HORIZONTAL
             setPadding(0, metrics.dp(10f), 0, metrics.dp(10f))
         }
-        val exitTile = metrics.makeTile(context, "⏻", "退出远控", danger = true) {
+        val exitTile = metrics.makeTile(context, QdIcon.POWER, "退出远控", danger = true) {
             onClose()
             onDisconnect()
         }
-        val rotateTile = metrics.makeTile(context, "↻", "旋转屏幕", danger = false) {
+        val rotateTile = metrics.makeTile(context, QdIcon.ROTATE_CW, "旋转屏幕", danger = false) {
             onRotateScreen()
         }
-        readonlyTile = metrics.makeTile(context, "👁", "仅观看", danger = false) {
+        readonlyTile = metrics.makeTile(context, QdIcon.EYE, "仅观看", danger = false) {
             setReadOnlyActive(onToggleReadOnly())
         }
-        val resetZoomTile = metrics.makeTile(context, "⌖", "复位缩放", danger = false) {
+        val resetZoomTile = metrics.makeTile(context, QdIcon.SCAN, "复位缩放", danger = false) {
             onResetZoom()
         }
         tilesRow.addView(exitTile, LayoutParams(0, -2, 1f))
@@ -232,11 +235,9 @@ internal class RightDrawerView(
             textSize = 13f
             setTextColor(0xFFF1F5F9.toInt())
         }, LayoutParams(0, -2, 1f))
-        displayHeader.addView(TextView(context).apply {
-            text = "›"
-            textSize = 15f
-            setTextColor(0xFF94A3B8.toInt())
-        })
+        displayHeader.addView(ImageView(context).apply {
+            setImageDrawable(qdIcon(context, QdIcon.CHEVRON_RIGHT, 0xFF94A3B8.toInt()))
+        }, LayoutParams(metrics.dp(15f), metrics.dp(15f)))
         displaySummaryText = TextView(context).apply {
             text = initialDisplayPrefs.summaryText()
             textSize = 11f
@@ -253,18 +254,29 @@ internal class RightDrawerView(
             visibility = View.GONE
             setPadding(0, metrics.dp(6f), 0, 0)
         }
-        val shortcutsHeader = TextView(context).apply {
-            text = "系统快捷操作  ›"
-            textSize = 13f
+        val shortcutsChevron = ImageView(context).apply {
+            setImageDrawable(qdIcon(context, QdIcon.CHEVRON_RIGHT, 0xFF94A3B8.toInt()))
+        }
+        val shortcutsHeader = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
-            setTextColor(0xFFF1F5F9.toInt())
             background = metrics.darkRipple(metrics.roundedDrawable(0xFF222834.toInt(), 0x28FFFFFF, 12f), 12f)
             setPadding(metrics.dp(12f), metrics.dp(10f), metrics.dp(12f), metrics.dp(10f))
+            addView(TextView(context).apply {
+                text = "系统快捷操作"
+                textSize = 13f
+                setTextColor(0xFFF1F5F9.toInt())
+            }, LayoutParams(0, -2, 1f))
+            addView(shortcutsChevron, LayoutParams(metrics.dp(15f), metrics.dp(15f)))
             setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                shortcutsSubgrid.visibility =
-                    if (shortcutsSubgrid.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                val show = shortcutsSubgrid.visibility != View.VISIBLE
+                shortcutsSubgrid.visibility = if (show) View.VISIBLE else View.GONE
+                shortcutsChevron.setImageDrawable(
+                    qdIcon(context, if (show) QdIcon.CHEVRON_DOWN else QdIcon.CHEVRON_RIGHT, 0xFF94A3B8.toInt())
+                )
             }
         }
         cardPanel.addView(shortcutsHeader, LayoutParams(-1, -2).apply { topMargin = metrics.dp(10f) })
@@ -289,15 +301,15 @@ internal class RightDrawerView(
             gravity = Gravity.CENTER
             setBackgroundColor(0xFC0D1016.toInt())
         }
-        val opBtn = makeRailBtn("⚙", "操作", true) {}
-        val kbdBtn = makeRailBtn("⌨", "键盘", false) {
+        val opBtn = makeRailBtn(QdIcon.SLIDERS, "操作", true) {}
+        val kbdBtn = makeRailBtn(QdIcon.KEYBOARD, "键盘", false) {
             onClose()
             onToggleKeyboard()
         }
-        val desktopBtn = makeRailBtn("🖥", "显示桌面", false) {
+        val desktopBtn = makeRailBtn(QdIcon.MONITOR, "显示桌面", false) {
             fireCombo(0xe05b, 0x20)
         }
-        val windowsBtn = makeRailBtn("⧉", "所有窗口", false) {
+        val windowsBtn = makeRailBtn(QdIcon.APP_WINDOW, "所有窗口", false) {
             fireCombo(0xe05b, 0x0f)
         }
         railButtons = listOf(opBtn, kbdBtn, desktopBtn, windowsBtn)
@@ -442,7 +454,7 @@ internal class RightDrawerView(
             ),
             12f
         )
-        readonlyTile.setTextColor(if (active) Color.WHITE else 0xFFE2E8F0.toInt())
+        readonlyTile.setColors(if (active) Color.WHITE else 0xFFE2E8F0.toInt())
     }
 
     private fun fireCombo(first: Int, second: Int) {
@@ -450,15 +462,23 @@ internal class RightDrawerView(
         onClose()
     }
 
-    private fun makeRailBtn(icon: String, label: String, active: Boolean, onClick: () -> Unit): TextView =
-        TextView(context).apply {
-            text = "$icon\n$label"
-            textSize = 10f
+    private fun makeRailBtn(icon: QdIcon, label: String, active: Boolean, onClick: () -> Unit): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = VERTICAL
             gravity = Gravity.CENTER
             isClickable = true
             isFocusable = true
             background = metrics.darkRipple(null, 10f)
-            setTextColor(if (active) 0xFF60A5FA.toInt() else 0xFFCBD5E1.toInt())
+            val fg = if (active) 0xFF60A5FA.toInt() else 0xFFCBD5E1.toInt()
+            addView(ImageView(context).apply {
+                setImageDrawable(qdIcon(context, icon, fg))
+            }, LayoutParams(metrics.dp(18f), metrics.dp(18f)))
+            addView(TextView(context).apply {
+                text = label
+                textSize = 10f
+                gravity = Gravity.CENTER
+                setTextColor(fg)
+            }, LayoutParams(-2, -2).apply { topMargin = metrics.dp(3f) })
             setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 onClick()

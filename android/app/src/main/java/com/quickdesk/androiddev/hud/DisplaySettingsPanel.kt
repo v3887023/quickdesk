@@ -5,8 +5,11 @@ import android.graphics.Color
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.quickdesk.androiddev.home.QdIcon
+import com.quickdesk.androiddev.home.qdIcon
 import com.quickdesk.androiddev.session.DisplayPreferences
 
 /**
@@ -48,11 +51,14 @@ internal class DisplaySettingsPanel(
                 onBack()
             }
         }
+        header.addView(ImageView(context).apply {
+            setImageDrawable(qdIcon(context, QdIcon.CHEVRON_LEFT, 0xFFF8FAFC.toInt()))
+        }, LayoutParams(metrics.dp(16f), metrics.dp(16f)))
         header.addView(TextView(context).apply {
-            text = "‹  显示与声音设置"
+            text = "显示与声音设置"
             textSize = 15f
             setTextColor(0xFFF8FAFC.toInt())
-        })
+        }, LayoutParams(-2, -2).apply { marginStart = metrics.dp(6f) })
         addView(header, LayoutParams(-1, -2))
 
         // Per-device persistence indicator + reset button
