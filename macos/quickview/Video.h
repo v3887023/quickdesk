@@ -10,6 +10,9 @@ static atomic_int fd = -1;
 static BOOL audioEnabled;
 static BOOL retinaEnabled;
 static BOOL showsCursorEnabled;
+static BOOL cursorStreamEnabled;
+static NSTimer *cursorTimer;
+static NSData *lastCursorShape;
 static int targetBitrateKbps;
 static os_unfair_lock streamWrite = OS_UNFAIR_LOCK_INIT;
 static VTCompressionSessionRef encoder;
@@ -49,6 +52,74 @@ static BOOL writeAll(const void *p, size_t n) {
     return YES;
 }
 #import "SystemAudio.h"
+static NSData *captureCursorShape(NSCursor *cursor) {
+    NSImage *image = cursor.image;
+    NSSize s = image.size;
+    NSPoint hot = cursor.hotSpot;
+    if (!(s.width >= 1 && s.height >= 1 && s.width <= 96 && s.height <= 96))
+        return nil;
+    unsigned w = lround(s.width), h = lround(s.height);
+    uint8_t header[8] = {
+        'Q', 'V', 'C', '1', (uint8_t)w, (uint8_t)h,
+        (uint8_t)MIN((long)w - 1, MAX(0L, lround(hot.x))),
+        (uint8_t)MIN((long)h - 1, MAX(0L, lround(hot.y)))};
+    size_t count = (size_t)w * h * 4;
+    NSMutableData *data = [NSMutableData dataWithLength:8 + 4 * count];
+    memcpy(data.mutableBytes, header, 8);
+    uint8_t *pixels = (uint8_t *)data.mutableBytes + 8;
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(pixels, w * 2, h * 2, 8, w * 8, cs,
+                                             kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(cs);
+    if (!ctx)
+        return nil;
+    CGContextScaleCTM(ctx, 2, 2);
+    NSGraphicsContext *graphics = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = graphics;
+    [image drawInRect:NSMakeRect(0, 0, w, h)
+             fromRect:NSZeroRect
+            operation:NSCompositingOperationCopy
+             fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+    CGContextRelease(ctx);
+    for (size_t i = 0; i < count; ++i)
+        if (pixels[4 * i + 3])
+            return data;
+    return nil;
+}
+static void sendCursorShape(NSData *shapeData) {
+    if (!shapeData.length)
+        return;
+    NSMutableData *pkt = [NSMutableData dataWithLength:16 + shapeData.length];
+    uint32_t header[4] = {htonl(0x40000000u | (uint32_t)shapeData.length), 0, 0, 0};
+    memcpy(pkt.mutableBytes, header, 16);
+    memcpy((uint8_t *)pkt.mutableBytes + 16, shapeData.bytes, shapeData.length);
+    writeAll(pkt.bytes, pkt.length);
+}
+static void startCursorStream(void) {
+    if (!cursorStreamEnabled)
+        return;
+    NSData *arrow = captureCursorShape(NSCursor.arrowCursor);
+    NSData *initial = captureCursorShape(NSCursor.currentSystemCursor) ?: arrow;
+    if (initial) {
+        lastCursorShape = initial;
+        sendCursorShape(initial);
+    }
+    cursorTimer = [NSTimer scheduledTimerWithTimeInterval:0.04
+                                                  repeats:YES
+                                                    block:^(NSTimer *timer) {
+                                                      @autoreleasepool {
+                                                          NSData *next =
+                                                              captureCursorShape(NSCursor.currentSystemCursor)
+                                                                  ?: arrow;
+                                                          if (next && ![next isEqualToData:lastCursorShape]) {
+                                                              lastCursorShape = next;
+                                                              sendCursorShape(next);
+                                                          }
+                                                      }
+                                                    }];
+}
 static void output(void *ctx, void *stamp, OSStatus err, VTEncodeInfoFlags flags, CMSampleBufferRef sb) {
     @autoreleasepool {
         if (err || !sb || flags & kVTEncodeInfo_FrameDropped) {
@@ -262,6 +333,7 @@ static void startVideo(void) {
                                      uint32_t wh[] = {htonl(width), htonl(height)};
                                      if (!writeAll(wh, 8))
                                          return;
+                                     startCursorStream();
                                      SCStreamConfiguration *cfg = [SCStreamConfiguration new];
                                      cfg.width = width;
                                      cfg.height = height;

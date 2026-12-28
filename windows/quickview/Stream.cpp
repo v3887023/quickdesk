@@ -106,6 +106,29 @@ void stream() {
         uint64_t prevStamp = 0;
         while (!stopping && receive(h, 16)) {
             unsigned n = ntohl(h[0]), seq = ntohl(h[1]);
+            if (n & 0x80000000u) {
+                unsigned alen = n & 0x7FFFFFFFu;
+                if (!alen || alen > 1024 * 1024)
+                    throw runtime_error("invalid audio length");
+                data.resize(alen);
+                if (!receive(data.data(), int(alen)))
+                    throw runtime_error("missing audio payload");
+                continue;
+            }
+            if (n & 0x40000000u) {
+                unsigned clen = n & 0x3FFFFFFFu;
+                if (clen < 8 || clen > 1024 * 1024)
+                    throw runtime_error("invalid cursor length");
+                data.resize(clen);
+                if (!receive(data.data(), int(clen)))
+                    throw runtime_error("missing cursor payload");
+                if (!embeddedCursor) {
+                    pointerStyle.pushInline(data.data(), clen);
+                    if (window)
+                        PostMessage(window, cursorUpdateMessage, 0, 0);
+                }
+                continue;
+            }
             if (!n || n > 32 * 1024 * 1024)
                 throw runtime_error("invalid length");
             data.resize(n);

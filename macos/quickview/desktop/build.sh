@@ -7,12 +7,26 @@ out=${1:-"$repo/target/macos-release"}
 version=${2:-0.2.5}
 build=${3:-1}
 identity=${CODESIGN_IDENTITY:-}
+keychain=${CODESIGN_KEYCHAIN:-}
 if [ -z "$identity" ] || [ "$identity" = "-" ]; then
     if [ "${QUICKDESK_LOCAL_BUILD:-0}" != "1" ]; then
         echo "Set CODESIGN_IDENTITY for a release, or QUICKDESK_LOCAL_BUILD=1 for a local test." >&2
         exit 1
     fi
-    identity=-
+    candidate_kc="$HOME/Library/Keychains/quickdesk-codesign.keychain-db"
+    if [ -z "$identity" ] && [ -f "$candidate_kc" ]; then
+        security unlock-keychain -p "" "$candidate_kc" >/dev/null 2>&1 || true
+        if security find-identity -v -p codesigning "$candidate_kc" 2>/dev/null | grep -q "QuickDesk Local Signer"; then
+            keychain=${keychain:-"$candidate_kc"}
+            identity="QuickDesk Local Signer"
+        else
+            identity=-
+        fi
+    else
+        identity=-
+    fi
+elif [ -n "$keychain" ]; then
+    security unlock-keychain -p "" "$keychain" >/dev/null 2>&1 || true
 fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -42,7 +56,7 @@ xcrun clang -mmacosx-version-min=14.0 -fobjc-arc -O3 -Wall -DQD_UNIFIED_APP -c .
 xcrun clang -mmacosx-version-min=14.0 -fobjc-arc -O3 -Wall -c ../Microphone.m -o "$out/Microphone.o"
 xcrun clang -mmacosx-version-min=14.0 -fobjc-arc -O2 -Wall -framework Cocoa ../CursorFeed.m \
     -o "$app/Contents/Helpers/QuickDeskCursor"
-if [ "$identity" = "-" ]; then
+if [ "$identity" = "-" ] || [ "${QUICKDESK_LOCAL_BUILD:-0}" = "1" ]; then
     set -- -D QUICKDESK_LOCAL_BUILD
 else
     set --
@@ -55,10 +69,13 @@ xcrun swiftc -O -target "$(uname -m)-apple-macosx14.0" -D QUICKDESK_UNIFIED \
     "$out/Host.o" "$out/Microphone.o" -framework Cocoa -framework ApplicationServices \
     -framework ScreenCaptureKit -framework CoreAudio -framework VideoToolbox -o "$app/Contents/MacOS/QuickDesk"
 
-if [ "$identity" = "-" ]; then
+if [ "$identity" = "-" ] || [ "${QUICKDESK_LOCAL_BUILD:-0}" = "1" ]; then
     set -- --timestamp=none
 else
     set -- --timestamp --options runtime
+fi
+if [ -n "$keychain" ]; then
+    set -- "$@" --keychain "$keychain"
 fi
 if [ -x "$app/Contents/Helpers/quickrdp" ]; then
     codesign --force --sign "$identity" "$@" "$app/Contents/Helpers/quickrdp"
@@ -68,5 +85,6 @@ codesign --force --sign "$identity" "$@" "$app/Contents/Helpers/QuickDeskCursor"
 codesign --force --sign "$identity" "$@" "$app/Contents/Helpers/QuickDeskUpgrade"
 codesign --force --sign "$identity" "$@" --entitlements "$here/Entitlements.plist" "$app"
 codesign --verify --deep --strict "$app"
+codesign -d -r - "$app" 2>&1
 ditto -c -k --keepParent "$app" "$out/quickdesk-macos-$(uname -m).zip"
 printf 'Built %s\n' "$app"

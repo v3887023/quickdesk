@@ -48,7 +48,7 @@ inline std::atomic<unsigned long long> payload = 0;
 inline unsigned shown, hidden, redisplays;
 inline Time start, tick, lastPresent, probeTime;
 inline std::vector<double> intervals, receiveToSubmit;
-inline constexpr UINT frameMessage = WM_APP + 1, endMessage = WM_APP + 2;
+inline constexpr UINT frameMessage = WM_APP + 1, endMessage = WM_APP + 2, cursorUpdateMessage = WM_APP + 3;
 inline std::string pathLabel = "starting";
 
 void fail(const char *msg);

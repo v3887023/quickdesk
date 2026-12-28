@@ -65,6 +65,8 @@ static NSStatusItem *item;
     });
 }
 - (void)applicationWillTerminate:(NSNotification *)note {
+    [cursorTimer invalidate];
+    cursorTimer = nil;
     stopMicrophone();
     releaseAll();
     if (fd >= 0)
@@ -83,7 +85,7 @@ int QDRunHost(int argc, char **argv) {
 int main(int argc, const char **argv) {
 #endif
     @autoreleasepool {
-        if (argc >= 3 && argc <= 8 && strcmp(argv[2], "desktop") == 0) {
+        if (argc >= 3 && argc <= 9 && strcmp(argv[2], "desktop") == 0) {
             for (int i = 3; i < argc; i++) {
                 if (strcmp(argv[i], "audio") == 0 && !audioEnabled)
                     audioEnabled = YES;
@@ -93,6 +95,8 @@ int main(int argc, const char **argv) {
                     retinaEnabled = YES;
                 else if (strcmp(argv[i], "shows-cursor") == 0 && !showsCursorEnabled)
                     showsCursorEnabled = YES;
+                else if (strcmp(argv[i], "cursor-stream") == 0 && !cursorStreamEnabled)
+                    cursorStreamEnabled = YES;
                 else if (strncmp(argv[i], "bitrate=", 8) == 0 && !targetBitrateKbps)
                     targetBitrateKbps = atoi(argv[i] + 8);
                 else

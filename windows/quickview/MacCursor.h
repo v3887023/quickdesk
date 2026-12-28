@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <vector>
 
 // Local hardware pointer; the SSH side channel only updates its shape.
@@ -14,7 +15,8 @@ class MacCursor {
     HMENU menu = nullptr;
     UINT choice = normal;
     HCURSOR custom = nullptr;
-    std::vector<BYTE> pending, shape;
+    std::vector<BYTE> pending, shape, inlinePending;
+    std::mutex inlineLock;
     unsigned changes = 0;
     FILE *log = nullptr;
 
@@ -98,17 +100,7 @@ class MacCursor {
         replace(nullptr);
         if (log) fprintf(log,"cursor feed ended; using Windows arrow\n");
     }
-public:
-    HCURSOR current() const {return custom ? custom : LoadCursor(nullptr,IDC_ARROW);}
-    const wchar_t *label() const {
-        return !custom ? L"Windows 箭头" : choice==large ? L"Mac 大号 · 本地" : L"Mac 样式 · 本地";
-    }
-    void init(HWND window, FILE *file, bool big, bool windows) {
-        log=file;
-        HANDLE in=GetStdHandle(STD_INPUT_HANDLE);
-        if (!in || in==INVALID_HANDLE_VALUE || GetFileType(in)!=FILE_TYPE_PIPE) return;
-        pipe=in;
-        choice=windows ? system : big ? large : normal;
+    void installMenu(HWND window) {
         if (GetWindowLongPtrW(window, GWL_STYLE) & WS_CHILD) return;
         HMENU main=GetSystemMenu(window,FALSE);
         if (!main) return;
@@ -122,6 +114,28 @@ public:
             DestroyMenu(menu);menu=nullptr;return;
         }
         InsertMenuW(main,1,MF_BYPOSITION|MF_SEPARATOR,0,nullptr);
+    }
+public:
+    HCURSOR current() const {return custom ? custom : LoadCursor(nullptr,IDC_ARROW);}
+    const wchar_t *label() const {
+        return !custom ? L"Windows 箭头" : choice==large ? L"Mac 大号 · 本地" : L"Mac 样式 · 本地";
+    }
+    void init(HWND window, FILE *file, bool big, bool windows) {
+        log=file;
+        HANDLE in=GetStdHandle(STD_INPUT_HANDLE);
+        if (!in || in==INVALID_HANDLE_VALUE || GetFileType(in)!=FILE_TYPE_PIPE) return;
+        pipe=in;
+        choice=windows ? system : big ? large : normal;
+        installMenu(window);
+    }
+    void enableInline(HWND window, FILE *file, bool big, bool windows) {
+        log = file;
+        choice = windows ? system : big ? large : normal;
+        installMenu(window);
+    }
+    void pushInline(const BYTE *data, size_t len) {
+        std::lock_guard<std::mutex> guard(inlineLock);
+        inlinePending.insert(inlinePending.end(), data, data + len);
     }
     void refresh(HWND window) {
         HCURSOR h=choice==system || shape.empty() ? nullptr :
@@ -145,21 +159,30 @@ public:
         return style < _countof(choices) && select(window, choices[style]);
     }
     bool poll(HWND window) {
-        if (!pipe) return false;
-        BYTE buf[16384];
-        // Never block decoding or the window while an image is in flight.
-        bool changed=false;
-        for(int i=0;i<16 && pipe;++i) {
-            DWORD avail=0,got=0;
-            if (!PeekNamedPipe(pipe,nullptr,0,nullptr,&avail,nullptr)) {
-                disconnect();return true;
+        bool changed = false;
+        {
+            std::lock_guard<std::mutex> guard(inlineLock);
+            if (!inlinePending.empty()) {
+                pending.insert(pending.end(), inlinePending.begin(), inlinePending.end());
+                inlinePending.clear();
+                changed = parse() || changed;
             }
-            if (!avail) break;
-            if (!ReadFile(pipe,buf,std::min<DWORD>(avail,sizeof(buf)),&got,nullptr) || !got) {
-                disconnect();return true;
+        }
+        if (pipe) {
+            BYTE buf[16384];
+            // Never block decoding or the window while an image is in flight.
+            for(int i=0;i<16 && pipe;++i) {
+                DWORD avail=0,got=0;
+                if (!PeekNamedPipe(pipe,nullptr,0,nullptr,&avail,nullptr)) {
+                    disconnect();return true;
+                }
+                if (!avail) break;
+                if (!ReadFile(pipe,buf,std::min<DWORD>(avail,sizeof(buf)),&got,nullptr) || !got) {
+                    disconnect();return true;
+                }
+                pending.insert(pending.end(),buf,buf+got);
+                changed=parse()||changed;
             }
-            pending.insert(pending.end(),buf,buf+got);
-            changed=parse()||changed;
         }
         if (changed) refresh(window);
         return changed;

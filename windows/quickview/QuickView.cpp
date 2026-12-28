@@ -138,7 +138,10 @@ static void run(HINSTANCE instance, int argc, wchar_t **argv) {
     }
     if (!window)
         throw runtime_error("CreateWindow failed");
-    if (cursorFeed && !embeddedCursor) pointerStyle.init(window,logFile,largePointer,windowsPointer);
+    if (!embeddedCursor) {
+        if (cursorFeed) pointerStyle.init(window,logFile,largePointer,windowsPointer);
+        else pointerStyle.enableInline(window,logFile,largePointer,windowsPointer);
+    }
     initGpu();
     RECT client{};
     GetClientRect(window, &client);

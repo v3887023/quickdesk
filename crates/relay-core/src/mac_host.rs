@@ -130,6 +130,8 @@ pub async fn handle_session(
     ];
     if shows_cursor {
         args.push("shows-cursor".to_string());
+    } else {
+        args.push("cursor-stream".to_string());
     }
 
     let child = Command::new(&quickdesk_bin)

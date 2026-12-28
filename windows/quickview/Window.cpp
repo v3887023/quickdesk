@@ -122,6 +122,10 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     draw(false, true);
             }
             return 0;
+        case cursorUpdateMessage:
+            if (!embeddedCursor && pointerStyle.poll(hwnd))
+                updatePointer(hwnd);
+            return 0;
         case frameMessage: {
             Picture pic = takePicture();
             if (pic.sample) {
@@ -156,7 +160,7 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                 }
             }
-            if (cursorFeed && pointerStyle.poll(hwnd)) updatePointer(hwnd);
+            if (!embeddedCursor && pointerStyle.poll(hwnd)) updatePointer(hwnd);
             if (ms(tick) >= 1000)
                 report();
             if (seconds && ms(start) >= seconds * 1000.)
