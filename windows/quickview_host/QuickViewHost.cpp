@@ -217,6 +217,7 @@ int wmain(int argc, wchar_t **argv) {
     DWORD parentPid = 0;
     UINT reqW = 0, reqH = 0;
     int reqDpi = 0;
+    std::wstring logFile;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
@@ -231,6 +232,8 @@ int wmain(int argc, wchar_t **argv) {
         } else if (a == L"--virtual-display-only") {
             useVirtualDisplay = true;
             virtualDisplayOnly = true;
+        } else if (a == L"--log-file" && i + 1 < argc) {
+            logFile = argv[++i];
         } else if (a == L"--parent-pid" && i + 1 < argc) {
             parentPid = DWORD(_wtol(argv[++i]));
         } else if (a == L"--req-display" && i + 1 < argc) {
@@ -241,6 +244,13 @@ int wmain(int argc, wchar_t **argv) {
                 reqH = h;
                 reqDpi = dpi;
             }
+        }
+    }
+
+    if (!logFile.empty()) {
+        FILE *errFile = nullptr;
+        if (_wfreopen_s(&errFile, logFile.c_str(), L"w", stderr) == 0 && errFile) {
+            setvbuf(stderr, nullptr, _IONBF, 0);
         }
     }
 
@@ -343,6 +353,11 @@ int wmain(int argc, wchar_t **argv) {
             exitCode = 1;
             break;
         }
+        fprintf(stderr, "QuickViewHost pipeline: %ux%u gdi=%d hw_enc=%d vdd=%d phys_off=%d\n",
+                capture.width(), capture.height(), capture.isGdi() ? 1 : 0,
+                encoder.isHardware() ? 1 : 0,
+                (vddGuard && vddGuard->isActive()) ? 1 : 0,
+                (vddGuard && vddGuard->isPhysicalDisconnected()) ? 1 : 0);
 
         uint32_t wh[2] = {htonl(capture.width()), htonl(capture.height())};
         if (!sendAll(wh, 8)) {

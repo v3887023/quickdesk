@@ -955,6 +955,14 @@ pub async fn handle_session(
         "--bitrate".to_string(),
         bitrate.to_string(),
     ];
+    let log_path = crate::config::config_file_path()
+        .with_file_name("logs")
+        .join("quickview-host.log");
+    if let Some(log_dir) = log_path.parent() {
+        let _ = std::fs::create_dir_all(log_dir);
+    }
+    args.push("--log-file".to_string());
+    args.push(log_path.to_string_lossy().to_string());
     if disable_audio {
         args.push("--no-audio".to_string());
     }

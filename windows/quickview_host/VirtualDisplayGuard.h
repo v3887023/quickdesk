@@ -15,6 +15,10 @@
 #include <vector>
 #include "DisplayModeGuard.h"
 
+#ifndef SDC_VIRTUAL_MODE_AWARE
+#define SDC_VIRTUAL_MODE_AWARE 0x00008000u
+#endif
+
 namespace quickview_host {
 
 class VirtualDisplayGuard {
@@ -100,6 +104,10 @@ class VirtualDisplayGuard {
             if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
                 continue;
             if (containsInsensitive(desc.Description, L"Parsec") ||
+                containsInsensitive(desc.Description, L"GameViewer") ||
+                containsInsensitive(desc.Description, L"MuMu") ||
+                containsInsensitive(desc.Description, L"USB Mobile") ||
+                containsInsensitive(desc.Description, L"Virtual") ||
                 containsInsensitive(desc.Description, L"Microsoft Basic Render"))
                 continue;
             if (!found || desc.DedicatedVideoMemory > bestVram) {
@@ -109,6 +117,18 @@ class VirtualDisplayGuard {
             }
         }
         if (found) {
+            for (UINT i = 0;; ++i) {
+                Microsoft::WRL::ComPtr<IDXGIAdapter1> ad;
+                if (factory->EnumAdapters1(i, &ad) == DXGI_ERROR_NOT_FOUND)
+                    break;
+                DXGI_ADAPTER_DESC1 desc{};
+                if (SUCCEEDED(ad->GetDesc1(&desc)) &&
+                    desc.AdapterLuid.LowPart == bestLuid.LowPart &&
+                    desc.AdapterLuid.HighPart == bestLuid.HighPart) {
+                    fprintf(stderr, "VirtualDisplayGuard render adapter: %ls\n", desc.Description);
+                    break;
+                }
+            }
             BYTE buf[9]{};
             std::memcpy(buf + 1, &bestLuid, sizeof(LUID));
             vddIoControl(vdd, kVddIoctlSetRenderAdapter, buf, sizeof(buf));
@@ -297,6 +317,64 @@ class VirtualDisplayGuard {
         active_ = false;
     }
 
+    static bool applyVirtualOnlyTopology(DISPLAYCONFIG_PATH_INFO vddPath, UINT reqW, UINT reqH) {
+        UINT w1 = (reqW >= 640 && reqW <= 7680) ? reqW : 1920;
+        UINT h1 = (reqH >= 480 && reqH <= 4320) ? reqH : 1080;
+
+        auto tryExplicitMode = [&](UINT w, UINT h) -> LONG {
+            DISPLAYCONFIG_MODE_INFO mode{};
+            mode.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
+            mode.id = vddPath.sourceInfo.id;
+            mode.adapterId = vddPath.sourceInfo.adapterId;
+            mode.sourceMode.width = w;
+            mode.sourceMode.height = h;
+            mode.sourceMode.pixelFormat = DISPLAYCONFIG_PIXELFORMAT_32BPP;
+            mode.sourceMode.position = {0, 0};
+
+            DISPLAYCONFIG_PATH_INFO p = vddPath;
+            p.flags = DISPLAYCONFIG_PATH_ACTIVE;
+            p.sourceInfo.modeInfoIdx = 0;
+            p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            p.sourceInfo.statusFlags = 0;
+            p.targetInfo.statusFlags = 0;
+            return SetDisplayConfig(1, &p, 1, &mode,
+                                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG |
+                                        SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE);
+        };
+
+        LONG rc1 = tryExplicitMode(w1, h1);
+        if (rc1 == ERROR_SUCCESS) {
+            fprintf(stderr, "VirtualDisplayGuard CCD switched (explicit %ux%u)\n", w1, h1);
+            return true;
+        }
+        fprintf(stderr, "VirtualDisplayGuard CCD attempt1 (%ux%u) rc=%ld\n", w1, h1, rc1);
+
+        if (w1 != 1920 || h1 != 1080) {
+            LONG rc2 = tryExplicitMode(1920, 1080);
+            if (rc2 == ERROR_SUCCESS) {
+                fprintf(stderr, "VirtualDisplayGuard CCD switched (explicit 1920x1080)\n");
+                return true;
+            }
+            fprintf(stderr, "VirtualDisplayGuard CCD attempt2 (1920x1080) rc=%ld\n", rc2);
+        }
+
+        DISPLAYCONFIG_PATH_INFO p = vddPath;
+        p.flags = DISPLAYCONFIG_PATH_ACTIVE;
+        p.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        p.sourceInfo.statusFlags = 0;
+        p.targetInfo.statusFlags = 0;
+        LONG rc3 = SetDisplayConfig(1, &p, 0, nullptr,
+                                    SDC_APPLY | SDC_TOPOLOGY_SUPPLIED |
+                                        SDC_ALLOW_PATH_ORDER_CHANGES | SDC_VIRTUAL_MODE_AWARE);
+        if (rc3 == ERROR_SUCCESS) {
+            fprintf(stderr, "VirtualDisplayGuard CCD switched (SDC_TOPOLOGY_SUPPLIED)\n");
+            return true;
+        }
+        fprintf(stderr, "VirtualDisplayGuard CCD attempt3 rc=%ld\n", rc3);
+        return false;
+    }
+
 public:
     VirtualDisplayGuard(UINT reqW, UINT reqH, int reqDpiPct, bool forceVirtualOnly) {
         queryActiveConfig(origPaths_, origModes_);
@@ -306,11 +384,14 @@ public:
             return;
 
         vdd_ = openVddHandle();
-        if (vdd_ == INVALID_HANDLE_VALUE)
+        if (vdd_ == INVALID_HANDLE_VALUE) {
+            fprintf(stderr, "VirtualDisplayGuard openVddHandle failed err=%lu\n", GetLastError());
             return;
+        }
 
         vddSetRenderAdapter(vdd_);
         displayIdx_ = vddAddDisplay(vdd_);
+        fprintf(stderr, "VirtualDisplayGuard vddAddDisplay idx=%d\n", displayIdx_);
         if (displayIdx_ < 0) {
             CloseHandle(vdd_);
             vdd_ = INVALID_HANDLE_VALUE;
@@ -335,20 +416,12 @@ public:
             Sleep(100);
         }
         if (!foundPath) {
+            fprintf(stderr, "VirtualDisplayGuard findVirtualTargetPath timed out\n");
             cleanup();
             return;
         }
 
-        vddPath.flags = DISPLAYCONFIG_PATH_ACTIVE;
-        vddPath.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-        vddPath.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-        vddPath.sourceInfo.statusFlags = 0;
-        vddPath.targetInfo.statusFlags = 0;
-
-        LONG rc = SetDisplayConfig(1, &vddPath, 0, nullptr,
-                                   SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
-        if (rc != ERROR_SUCCESS) {
-            fprintf(stderr, "VirtualDisplayGuard SetDisplayConfig failed rc=%ld\n", rc);
+        if (!applyVirtualOnlyTopology(vddPath, reqW, reqH)) {
             cleanup();
             return;
         }

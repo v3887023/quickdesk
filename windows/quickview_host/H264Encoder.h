@@ -466,6 +466,8 @@ public:
         }
     }
 
+    bool isHardware() const { return isHardware_; }
+
     ~H264Encoder() {
         if (mft_)
             mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);

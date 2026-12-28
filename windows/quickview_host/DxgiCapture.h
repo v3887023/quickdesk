@@ -386,6 +386,7 @@ public:
     UINT height() const { return height_; }
     int originX() const { return originX_; }
     int originY() const { return originY_; }
+    bool isGdi() const { return useGdi_; }
 
     std::vector<BYTE> initialCursor() {
         if (lastQvc1_.empty())

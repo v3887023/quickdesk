@@ -279,53 +279,47 @@ mod pipe {
 pub(crate) use pipe::query_system_agent;
 
 #[cfg(windows)]
-fn spawn_agent_restart_helper() {
+fn trigger_agent_restart_task() {
     use std::os::windows::process::CommandExt;
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
 
     let pid = std::process::id();
     let script = format!(
-        r#"$p = {pid};
-Wait-Process -Id $p -Timeout 10 -ErrorAction SilentlyContinue;
-Start-Sleep -Milliseconds 400;
-$started = $false;
-for ($i = 0; $i -lt 15; $i++) {{
-    $t = Get-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue;
+        r#"$ErrorActionPreference = 'SilentlyContinue'
+$inner = @'
+$p = {pid}
+Wait-Process -Id $p -Timeout 10 -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 500
+for ($i = 0; $i -lt 20; $i++) {{
+    $t = Get-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue
     if (!$t) {{ break }}
     if ($t.State -ne 'Running') {{
-        Start-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue;
-        $started = $true;
+        Start-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue
         break
     }}
     Start-Sleep -Milliseconds 300
 }}
-if (!$started) {{
-    $t = Get-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue;
-    if ($t -and $t.Actions.Count -gt 0 -and $t.Actions[0].Execute) {{
-        Start-Process -FilePath $t.Actions[0].Execute -ArgumentList $t.Actions[0].Arguments -WindowStyle Hidden
-    }}
-}}"#
+Unregister-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgentRestart' -Confirm:$false -ErrorAction SilentlyContinue
+'@
+$enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner))
+$action = New-ScheduledTaskAction -Execute 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $enc"
+$principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+Register-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgentRestart' -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+Start-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgentRestart'
+"#
     );
-    let args = [
-        "-NoProfile",
-        "-NonInteractive",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-        &script,
-    ];
-    let res = std::process::Command::new("powershell.exe")
-        .args(args)
-        .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW | DETACHED_PROCESS)
-        .spawn();
-    if res.is_err() {
-        let _ = std::process::Command::new("powershell.exe")
-            .args(args)
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-            .spawn();
-    }
+    let _ = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
 }
 
 pub(crate) fn run_headless_agent(args: &[String]) -> i32 {
@@ -529,7 +523,7 @@ pub(crate) fn run_headless_agent(args: &[String]) -> i32 {
     drop(rt);
     #[cfg(windows)]
     if should_restart {
-        spawn_agent_restart_helper();
+        trigger_agent_restart_task();
     }
     #[cfg(not(windows))]
     let _ = should_restart;
