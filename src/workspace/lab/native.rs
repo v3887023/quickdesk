@@ -312,6 +312,22 @@ pub(super) fn quickview_privacy(panel: isize, engine: u32, enabled: bool) -> Res
     Ok(())
 }
 
+pub(super) fn quickview_bitrate(panel: isize, engine: u32, kbps: u32) -> Result<()> {
+    ensure!(
+        engine != 0 && (kbps == 0 || (1000..=40000).contains(&kbps)),
+        "无效的码率设置"
+    );
+    // SAFETY: 面板来自本会话，按 PID 和父窗口校验后仅投递目标码率 (kbps)。
+    unsafe {
+        let child = renderer(panel as HWND, engine).context("QuickView 画面已关闭")?;
+        ensure!(
+            PostMessageW(child, WM_APP + 0x476, kbps as usize, 0) != 0,
+            "无法更新画质码率"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn check_renderers(panels: &[isize], engine: u32) -> Result<()> {
     // SAFETY: 面板来自当前会话。只读核实每个已声明屏幕的子窗口属于启动的渲染进程。
     for &panel in panels {

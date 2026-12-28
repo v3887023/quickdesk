@@ -65,7 +65,7 @@ impl Lab {
                         "index": index, "title": session.title(index), "device": session.name,
                         "screen": session.screen(index).unwrap() + 1,
                         "quickView": session.quick_view, "isMac": session.is_mac, "cursorStyle": session.cursor_style,
-                        "privacyScreen": session.privacy_screen,
+                        "privacyScreen": session.privacy_screen, "bitrateKbps": session.bitrate_kbps,
                         "offline": session.retry.is_some(),"start": false, "closable": session.screens.len() == 1
                     })
                 } else {

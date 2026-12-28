@@ -147,7 +147,7 @@ class WinInput {
 public:
     std::atomic<bool> capturePaused{false};
     std::atomic<bool> forceKeyframe{false};
-    std::atomic<int> requestedBitrateKbps{0};
+    std::atomic<int> requestedBitrateKbps{-1};
     std::atomic<bool> audioMuted{false};
     std::atomic<UINT> clipNotifyMsg_{0};
     std::atomic<int> privacyToggleReq{-1};

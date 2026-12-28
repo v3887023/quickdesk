@@ -944,9 +944,9 @@ pub async fn handle_session(
     } else if is_lan_direct {
         (28000, "自动·直连")
     } else if high_res {
-        (8000, "自动·中继")
+        (12000, "自动·中继")
     } else {
-        (6000, "自动·中继")
+        (8000, "自动·中继")
     };
 
     let mut args = vec![

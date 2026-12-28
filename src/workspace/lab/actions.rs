@@ -222,6 +222,25 @@ impl Lab {
                 f.overlay("none");
                 focus = Some(i);
             }
+            "setBitrate" => {
+                current()?;
+                let kbps = data["kbps"]
+                    .as_u64()
+                    .filter(|&v| v == 0 || (1000..=40000).contains(&v))
+                    .context("无效码率")? as u32;
+                let session = self
+                    .sessions
+                    .values_mut()
+                    .find(|s| s.quick_view && s.screens.contains(&active))
+                    .context("找不到 QuickView 会话")?;
+                let panel = session.panels.handles[0];
+                let engine = session.engine;
+                native::ui(&self.app, move || native::quickview_bitrate(panel, engine, kbps))
+                    .await?;
+                session.bitrate_kbps = kbps;
+                f.overlay("none");
+                focus = Some(i);
+            }
             "cancelTransfer" => {
                 current()?;
                 let id = data["id"].as_str().context("缺少传输编号")?;

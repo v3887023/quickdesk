@@ -20,6 +20,13 @@ function NewTab({ send, state }: Props) {
 }
 
 const cursorLabels = ["Mac 指针", "大号 Mac 指针", "Windows 箭头"];
+const bitrateOptions = [
+  { kbps: 0, label: "画质 · 自动（推荐）" },
+  { kbps: 4000, label: "省流 · 4 Mbps" },
+  { kbps: 8000, label: "均衡 · 8 Mbps" },
+  { kbps: 14000, label: "高清 · 14 Mbps" },
+  { kbps: 24000, label: "原画 · 24 Mbps" },
+];
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes}B`;
@@ -43,10 +50,18 @@ function TabMenu({ state, send, anchor, tab }: Props & { anchor: Anchor; tab: Wo
     {start ?
       <button className="dropdown-item" autoFocus onClick={() => send("devices", { index })}><Monitor size={15} />打开设备列表</button> :
       tab.quickView ? <>
+        {bitrateOptions.map(opt => {
+          const selected = (tab.bitrateKbps ?? 0) === opt.kbps;
+          return <button key={opt.kbps} className="dropdown-item" role="menuitemradio" aria-checked={selected}
+            autoFocus={selected} disabled={!!state.retry} onClick={() => send("setBitrate", { index, kbps: opt.kbps })}>
+            <Check size={15} visibility={selected ? "visible" : "hidden"} />{opt.label}
+          </button>;
+        })}
+        <div className="dropdown-sep" />
         {cursorLabels.map((name, style) => {
           const selected = (tab.cursorStyle ?? 0) === style;
           return <button key={style} className="dropdown-item" role="menuitemradio" aria-checked={selected}
-            autoFocus={selected} disabled={!!state.retry} onClick={() => send("macCursor", { index, style })}>
+            disabled={!!state.retry} onClick={() => send("macCursor", { index, style })}>
             <Check size={15} visibility={selected ? "visible" : "hidden"} />{name}
           </button>;
         })}
@@ -125,14 +140,16 @@ export function Workspace() {
         {tab?.quickView && !state.retry && state.stats && state.stats.width > 0 && (
           <div
             className="lab-stats tabular"
-            title={`路径: ${state.stats.path || "H.264"} · 解码延迟: ${state.stats.lag_ms.toFixed(1)}ms · 丢帧: ${state.stats.gaps} · 上行: ${formatBytes(state.stats.tx_bytes)}`}
+            style={{ cursor: "pointer" }}
+            onClick={e => openMenu({ index: tab.index, x: e.currentTarget.getBoundingClientRect().right - 192, y: 46 })}
+            title={`点击切换画质 · 路径: ${state.stats.path || "H.264"} · 解码延迟: ${state.stats.lag_ms.toFixed(1)}ms · 丢帧: ${state.stats.gaps} · 上行: ${formatBytes(state.stats.tx_bytes)}`}
           >
             {state.stats.route} · {state.stats.width}×{state.stats.height} · {Math.round(state.stats.fps)}fps · ↓{formatBytes(state.stats.rx_bytes)} · {formatRate(state.stats.rx_bps)}
           </div>
         )}
         <div className="lab-tools">
           {tab?.quickView ?
-            <button title="指针样式" aria-label="指针样式" aria-haspopup="menu" disabled={!!state.retry}
+            <button title="画质与控制选项" aria-label="画质与控制选项" aria-haspopup="menu" disabled={!!state.retry}
               onClick={e => openMenu({ index: tab.index, x: e.currentTarget.getBoundingClientRect().right - 192, y: 46 })}>
               <MousePointer2 size={18} />
             </button> :

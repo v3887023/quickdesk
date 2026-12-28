@@ -15,6 +15,7 @@ export interface WorkspaceTab {
   isMac?: boolean;
   cursorStyle?: number;
   privacyScreen?: boolean;
+  bitrateKbps?: number;
 }
 
 export interface Transfer {
@@ -65,7 +66,7 @@ export interface WorkspaceState {
 
 type Action = "cancelTransfer" | "ready" | "cancelRetry" | "new" | "devices" | "closeTab" | "select" | "capture" | "drop" | "detach" | "drag" | "menu" | "settings"
   | "apply" | "dismiss" | "minimize" | "maximize" | "fullscreen" | "close" | "disconnect"
-  | "macCursor" | "sendSas" | "togglePrivacy" | "shortcut";
+  | "macCursor" | "sendSas" | "togglePrivacy" | "setBitrate" | "shortcut";
 
 export type Command = (action: Action, data?: Record<string, number | string>) => void;
 export interface Props { state: WorkspaceState; send: Command }

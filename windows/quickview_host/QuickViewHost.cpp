@@ -460,10 +460,15 @@ int wmain(int argc, wchar_t **argv) {
         int lastBitrate = bitrateKbps;
 
         while (!g_stopping.load(std::memory_order_relaxed)) {
-            int reqBr = winInput.requestedBitrateKbps.load(std::memory_order_relaxed);
-            if (reqBr > 0 && reqBr != lastBitrate) {
-                lastBitrate = reqBr;
-                encoder.setBitrate(reqBr);
+            int reqBr = winInput.requestedBitrateKbps.exchange(-1, std::memory_order_relaxed);
+            if (reqBr >= 0) {
+                int targetBr = (reqBr == 0) ? bitrateKbps : reqBr;
+                if (targetBr != lastBitrate) {
+                    lastBitrate = targetBr;
+                    encoder.setBitrate(targetBr);
+                    winInput.forceKeyframe.store(true, std::memory_order_relaxed);
+                    fprintf(stderr, "QuickViewHost bitrate switched to %d kbps\n", targetBr);
+                }
             }
             if (winInput.capturePaused.load(std::memory_order_relaxed)) {
                 Sleep(50);

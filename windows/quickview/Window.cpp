@@ -134,6 +134,15 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     transmit(wp ? "V 1\n" : "V 0\n", 4);
                 return 0;
             }
+            if (msg == workspace::bitrateMessage) {
+                if (workspace::owner && !lp && workspace::validPanel(viewParent) && hasImage && !stopping) {
+                    char cmd[32]{};
+                    int len = sprintf_s(cmd, "B %u\n", unsigned(wp));
+                    if (len > 0)
+                        transmit(cmd, size_t(len));
+                }
+                return 0;
+            }
             if (msg == WM_GETDLGCODE)
                 return DLGC_WANTALLKEYS | DLGC_WANTARROWS | DLGC_WANTTAB;
             if (msg == WM_DPICHANGED_AFTERPARENT || msg == WM_DPICHANGED) {
