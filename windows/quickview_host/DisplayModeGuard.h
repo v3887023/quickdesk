@@ -10,6 +10,7 @@
 namespace quickview_host {
 
 class DisplayModeGuard {
+private:
     bool hasOriginalDm_ = false;
     DEVMODEW originalDm_{};
     bool hasOriginalDpi_ = false;
@@ -17,6 +18,7 @@ class DisplayModeGuard {
     wchar_t deviceName_[32]{};
     bool switched_ = false;
 
+public:
     static int pickBestRefreshIndex(const std::vector<DEVMODEW> &modes, UINT targetW, UINT targetH,
                                     DWORD curBpp, DWORD curHz) {
         DWORD capHz = std::max<DWORD>(curHz, 60);
@@ -110,6 +112,7 @@ class DisplayModeGuard {
         int32_t scaleRel = 0;
     };
 
+public:
     static int queryDpiPct(const wchar_t *gdiDevice) {
         DpiSource src{};
         if (!findSourceForDevice(gdiDevice, src))

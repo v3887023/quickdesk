@@ -151,6 +151,21 @@ export function HostView({ snap, onToast }: HostViewProps) {
                 api.setHostPrivacyOptions({ privacyScreen: !host.quickview_privacy_screen }),
             },
             {
+              key: "qv-vdd",
+              label: snap.virtual_display_driver_installed
+                ? "QuickView 虚拟显示器（真熄屏·任意分辨率）"
+                : "QuickView 虚拟显示器（点击安装微软签名驱动）",
+              title:
+                "使用微软签名的 Parsec 虚拟显示器：配合隐私屏可让物理显示器彻底无信号黑屏（不显示光标与 UAC），并支持无显示器或任意分辨率/比例",
+              checked: snap.virtual_display_driver_installed && Boolean(host.quickview_virtual_display),
+              onToggle: () =>
+                snap.virtual_display_driver_installed
+                  ? api.setHostPrivacyOptions({
+                      virtualDisplay: !host.quickview_virtual_display,
+                    })
+                  : api.installVirtualDisplayDriver(),
+            },
+            {
               key: "qv-autolock",
               label: "QuickView 断开后自动锁屏",
               title: "QuickView 远程会话全部断开后自动锁定本机 Windows（配合 SYSTEM 服务可在锁屏状态下再次连入解锁）",

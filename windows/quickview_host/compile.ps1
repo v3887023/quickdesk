@@ -11,5 +11,5 @@ if (!$install) { throw '没有可用的 MSVC x64 C++ 工具链' }
 $quickviewDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'quickview'
 $opts = @('/nologo','/O2','/EHsc','/W4','/MT','/std:c++17','/utf-8','/DUNICODE','/D_UNICODE','/DNOMINMAX',"/I$PSScriptRoot","/I$quickviewDir")
 $src = Join-Path $PSScriptRoot 'QuickViewHost.cpp'
-& cl.exe @opts $src /Fe:QuickViewHost.exe /link /SUBSYSTEM:CONSOLE user32.lib gdi32.lib shell32.lib ws2_32.lib ole32.lib d3d11.lib dxgi.lib mfplat.lib mfuuid.lib mf.lib strmiids.lib winmm.lib
+& cl.exe @opts $src /Fe:QuickViewHost.exe /link /SUBSYSTEM:CONSOLE user32.lib gdi32.lib shell32.lib advapi32.lib setupapi.lib cfgmgr32.lib ws2_32.lib ole32.lib d3d11.lib dxgi.lib mfplat.lib mfuuid.lib mf.lib strmiids.lib winmm.lib
 if ($LASTEXITCODE) { throw 'QuickViewHost 编译失败' }

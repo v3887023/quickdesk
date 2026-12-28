@@ -478,3 +478,76 @@ if (Test-Path $ws) {
         "已恢复默认 30 FPS（重新连接后生效）".to_string()
     })
 }
+
+/// Download and silently install Microsoft WHQL-signed Parsec Virtual Display Driver (triggers UAC).
+pub fn install_parsec_virtual_display_driver() -> Result<String> {
+    if crate::platform::is_virtual_display_driver_installed() {
+        return Ok("虚拟显示器驱动已安装并就绪".to_string());
+    }
+    let installer = std::env::temp_dir().join("quickdesk_parsec_vdd_0.45.0.0.exe");
+    let dl_script = std::env::temp_dir().join("quickdesk_download_vdd.ps1");
+    crate::install::write_utf8_bom_file(
+        &dl_script,
+        r#"
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$ProgressPreference = 'SilentlyContinue'
+Invoke-WebRequest -Uri 'https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe' -OutFile $env:QD_VDD_OUT -TimeoutSec 60 -UseBasicParsing
+"#,
+    )?;
+    let dl_status = crate::install::hidden_powershell(&dl_script)
+        .env("QD_VDD_OUT", &installer)
+        .status();
+    let _ = std::fs::remove_file(&dl_script);
+    if !dl_status.map(|s| s.success()).unwrap_or(false) {
+        let _ = std::fs::remove_file(&installer);
+        bail!("下载 Parsec 虚拟显示器驱动失败，请检查网络连接");
+    }
+    let bytes = std::fs::read(&installer).unwrap_or_default();
+    if bytes.len() < 100 * 1024 || &bytes[0..2] != b"MZ" {
+        let _ = std::fs::remove_file(&installer);
+        bail!("下载的虚拟显示器驱动安装包无效");
+    }
+
+    let inst_escaped = installer.to_string_lossy().replace('\'', "''");
+    let install_script = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$exe = '{inst_escaped}'
+$proc = Start-Process -FilePath $exe -ArgumentList '/S' -Wait -PassThru
+if ($proc.ExitCode -ne 0) {{ throw "安装程序退出码 $($proc.ExitCode)" }}
+$modes = @(
+    @{{ w = 2400; h = 1080; hz = 60 }},
+    @{{ w = 2340; h = 1080; hz = 60 }},
+    @{{ w = 2560; h = 1152; hz = 60 }},
+    @{{ w = 2780; h = 1264; hz = 60 }},
+    @{{ w = 2800; h = 1968; hz = 60 }}
+)
+for ($i = 0; $i -lt $modes.Count; $i++) {{
+    $k = "HKLM:\SOFTWARE\Parsec\vdd\$i"
+    if (-not (Test-Path $k)) {{
+        New-Item -Path $k -Force | Out-Null
+        Set-ItemProperty -Path $k -Name 'width' -Value $modes[$i].w -Type DWord -Force
+        Set-ItemProperty -Path $k -Name 'height' -Value $modes[$i].h -Type DWord -Force
+        Set-ItemProperty -Path $k -Name 'hz' -Value $modes[$i].hz -Type DWord -Force
+    }}
+}}
+for ($r = 0; $r -lt 20; $r++) {{
+    $dev = Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object {{ $_.FriendlyName -like '*Parsec*' -and $_.Status -eq 'OK' }}
+    if ($dev) {{ break }}
+    Start-Sleep -Milliseconds 300
+}}
+Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
+"#
+    );
+    let res = run_elevated_ps_script("quickdesk_install_vdd.ps1", &install_script);
+    let _ = std::fs::remove_file(&installer);
+    res?;
+    for _ in 0..10 {
+        if crate::platform::is_virtual_display_driver_installed() {
+            return Ok("已安装 Parsec 虚拟显示器驱动并启用".to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    bail!("虚拟显示器驱动安装完成但未就绪，请尝试重启电脑或重试")
+}

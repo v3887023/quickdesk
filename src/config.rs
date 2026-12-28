@@ -43,6 +43,8 @@ pub struct HostConfig {
     pub quickview_privacy_screen: bool,
     #[serde(default)]
     pub quickview_lock_on_disconnect: bool,
+    #[serde(default)]
+    pub quickview_virtual_display: bool,
 }
 
 impl Default for HostConfig {
@@ -57,6 +59,7 @@ impl Default for HostConfig {
             trusted_clients: Vec::new(),
             quickview_privacy_screen: false,
             quickview_lock_on_disconnect: false,
+            quickview_virtual_display: false,
         }
     }
 }

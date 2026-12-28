@@ -22,6 +22,7 @@
 #include "H264Encoder.h"
 #include "LoopbackAudio.h"
 #include "PrivacyOverlay.h"
+#include "VirtualDisplayGuard.h"
 #include "WinInput.h"
 
 namespace quickview_host {
@@ -211,6 +212,8 @@ int wmain(int argc, wchar_t **argv) {
     int bitrateKbps = 24000;
     bool enableAudio = true;
     bool privacyScreen = false;
+    bool useVirtualDisplay = false;
+    bool virtualDisplayOnly = false;
     DWORD parentPid = 0;
     UINT reqW = 0, reqH = 0;
     int reqDpi = 0;
@@ -223,6 +226,11 @@ int wmain(int argc, wchar_t **argv) {
             enableAudio = false;
         } else if (a == L"--privacy-screen") {
             privacyScreen = true;
+        } else if (a == L"--virtual-display") {
+            useVirtualDisplay = true;
+        } else if (a == L"--virtual-display-only") {
+            useVirtualDisplay = true;
+            virtualDisplayOnly = true;
         } else if (a == L"--parent-pid" && i + 1 < argc) {
             parentPid = DWORD(_wtol(argv[++i]));
         } else if (a == L"--req-display" && i + 1 < argc) {
@@ -309,8 +317,13 @@ int wmain(int argc, wchar_t **argv) {
     rcvTimeout = 0;
     setsockopt(g_client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&rcvTimeout), sizeof(rcvTimeout));
 
+    std::unique_ptr<VirtualDisplayGuard> vddGuard;
+    if (useVirtualDisplay) {
+        vddGuard = std::make_unique<VirtualDisplayGuard>(reqW, reqH, reqDpi, virtualDisplayOnly);
+    }
+
     std::unique_ptr<DisplayModeGuard> displayGuard;
-    if (reqW >= 640 && reqH >= 480) {
+    if ((!vddGuard || !vddGuard->isActive()) && reqW >= 640 && reqH >= 480) {
         displayGuard = std::make_unique<DisplayModeGuard>(reqW, reqH, reqDpi);
         if (displayGuard->didSwitch())
             Sleep(200);
@@ -359,7 +372,7 @@ int wmain(int argc, wchar_t **argv) {
             if (hwnd) {
                 winInput.setClipWindow(hwnd, kClipApplyMsg);
                 winInput.setPrivacyMsg(kPrivacyMsg);
-                if (privacyScreen)
+                if (privacyScreen && !(vddGuard && vddGuard->isPhysicalDisconnected()))
                     privacyOverlay.enable();
                 AddClipboardFormatListener(hwnd);
                 SetTimer(hwnd, 1, 250, nullptr);
@@ -488,5 +501,6 @@ int wmain(int argc, wchar_t **argv) {
     CoUninitialize();
     WSACleanup();
     displayGuard.reset();
+    vddGuard.reset();
     return exitCode;
 }

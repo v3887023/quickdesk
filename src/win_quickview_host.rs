@@ -921,7 +921,10 @@ pub async fn handle_session(
 
     let host_cfg = crate::config::load_config().host;
     let in_session_zero = console_spawn::is_running_in_session_zero();
-    let (_display_guard, active_dims) = if !in_session_zero {
+    let use_virtual_display = host_cfg.quickview_virtual_display
+        && ACTIVE_QV_SESSIONS.load(Ordering::SeqCst) == 0
+        && crate::platform::is_virtual_display_driver_installed();
+    let (_display_guard, active_dims) = if !in_session_zero && !use_virtual_display {
         let (guard, dims, did_switch) =
             DisplayResolutionGuard::acquire(requested_display, callbacks.on_log.clone());
         if did_switch {
@@ -958,7 +961,14 @@ pub async fn handle_session(
     if host_cfg.quickview_privacy_screen {
         args.push("--privacy-screen".to_string());
     }
-    if in_session_zero {
+    if use_virtual_display {
+        args.push(if host_cfg.quickview_privacy_screen {
+            "--virtual-display-only".to_string()
+        } else {
+            "--virtual-display".to_string()
+        });
+    }
+    if in_session_zero || use_virtual_display {
         if let Some((w, h, dpi)) = requested_display {
             args.push("--req-display".to_string());
             if let Some(d) = dpi {
@@ -1082,12 +1092,19 @@ pub async fn handle_session(
     ACTIVE_QV_SESSIONS.fetch_add(1, Ordering::SeqCst);
     let active_counter = ActiveSessionCounter;
 
-    if host_cfg.quickview_privacy_screen {
+    if use_virtual_display && host_cfg.quickview_privacy_screen {
+        (callbacks.on_log)("已启用 QuickView 虚拟显示器（物理屏无信号黑屏）".to_string());
+    } else if use_virtual_display {
+        (callbacks.on_log)("已启用 QuickView 虚拟显示器".to_string());
+    } else if host_cfg.quickview_privacy_screen {
         (callbacks.on_log)("已启用 QuickView 隐私屏（本机实体屏黑屏）".to_string());
     }
 
     let res = bridge_encrypted_tcp_with_stats(stream, local_tcp, cancel, Some(traffic.clone())).await;
-    child.graceful_stop(Duration::from_millis(1500)).await;
+    child.graceful_stop(Duration::from_millis(2500)).await;
+    if use_virtual_display {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+    }
     drop(active_counter);
 
     let dur_ms = started_at.elapsed().as_millis().max(1) as u64;

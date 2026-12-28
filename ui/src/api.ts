@@ -62,8 +62,12 @@ export const api = {
     invoke<void>("remove_trusted_client", { publicKey }),
   installHostAutostart: (install: boolean) =>
     invoke<string>("install_host_autostart", { install }),
-  setHostPrivacyOptions: (params: { privacyScreen?: boolean; lockOnDisconnect?: boolean }) =>
-    invoke<string>("set_host_privacy_options", params),
+  installVirtualDisplayDriver: () => invoke<string>("install_virtual_display_driver"),
+  setHostPrivacyOptions: (params: {
+    privacyScreen?: boolean;
+    lockOnDisconnect?: boolean;
+    virtualDisplay?: boolean;
+  }) => invoke<string>("set_host_privacy_options", params),
   setRdpGpu: (enabled: boolean) => invoke<string>("set_rdp_gpu", { enabled }),
   setRdpDisconnectGuard: (enabled: boolean) =>
     invoke<string>("set_rdp_disconnect_guard", { enabled }),

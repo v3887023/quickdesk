@@ -3,7 +3,7 @@
 use super::state::{AppBackend, PairCodeInfo};
 use super::windows::{emit_state_and_tray, emit_toast};
 use crate::config::save_config;
-use crate::launcher::install_windows_agent_autostart;
+use crate::launcher::{install_parsec_virtual_display_driver, install_windows_agent_autostart};
 use crate::protocol::{host::HostCallbacks, registration::maintain};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -353,6 +353,7 @@ pub fn set_host_privacy_options(
     backend: State<'_, Arc<AppBackend>>,
     privacy_screen: Option<bool>,
     lock_on_disconnect: Option<bool>,
+    virtual_display: Option<bool>,
 ) -> Result<String, String> {
     crate::edition::require_standard()?;
     let msg = {
@@ -374,6 +375,14 @@ pub fn set_host_privacy_options(
                 "已关闭 QuickView 断开后自动锁屏"
             });
         }
+        if let Some(v) = virtual_display {
+            g.host.quickview_virtual_display = v;
+            parts.push(if v {
+                "已开启 QuickView 虚拟显示器（真熄屏·任意分辨率）"
+            } else {
+                "已关闭 QuickView 虚拟显示器"
+            });
+        }
         save_config(&g).map_err(|e| format!("{e}"))?;
         parts.join("；")
     };
@@ -387,4 +396,28 @@ pub fn set_host_privacy_options(
     } else {
         msg
     })
+}
+
+#[tauri::command]
+pub async fn install_virtual_display_driver(
+    app: AppHandle,
+    backend: State<'_, Arc<AppBackend>>,
+) -> Result<String, String> {
+    crate::edition::require_standard()?;
+    let msg = tokio::task::spawn_blocking(install_parsec_virtual_display_driver)
+        .await
+        .map_err(|e| format!("{e}"))?
+        .map_err(|e| format!("{e}"))?;
+    backend.refresh_system_flags();
+    {
+        let mut g = backend.config.lock().unwrap();
+        g.host.quickview_virtual_display = true;
+        save_config(&g).map_err(|e| format!("{e}"))?;
+    }
+    #[cfg(windows)]
+    if !crate::edition::DEV {
+        let _ = crate::agent::query_system_agent("reload");
+    }
+    emit_state_and_tray(&app, &backend);
+    Ok(msg)
 }

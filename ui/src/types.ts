@@ -22,6 +22,7 @@ export interface HostConfig {
   trusted_clients: TrustedClient[];
   quickview_privacy_screen?: boolean;
   quickview_lock_on_disconnect?: boolean;
+  quickview_virtual_display?: boolean;
 }
 
 export type RdpClient = "mstsc" | "quickrdp";
@@ -145,6 +146,7 @@ export interface AppSnapshot {
   autostart_path_mismatch: boolean;
   last_update_error: string | null;
   host_service_installed: boolean;
+  virtual_display_driver_installed: boolean;
   rdp_gpu_enabled: boolean;
   rdp_60fps_enabled: boolean;
   rdp_disconnect_guard_enabled: boolean;

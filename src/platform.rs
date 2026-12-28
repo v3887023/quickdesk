@@ -370,6 +370,80 @@ mod win_impl {
         task_file_exists("QuickDeskHostAgent")
     }
 
+    pub fn is_virtual_display_driver_installed() -> bool {
+        use std::ffi::c_void;
+        #[repr(C)]
+        struct Guid {
+            data1: u32,
+            data2: u16,
+            data3: u16,
+            data4: [u8; 8],
+        }
+        #[repr(C)]
+        struct SpDeviceInterfaceData {
+            cb_size: u32,
+            interface_class_guid: Guid,
+            flags: u32,
+            reserved: usize,
+        }
+        #[link(name = "setupapi")]
+        extern "system" {
+            fn SetupDiGetClassDevsW(
+                class_guid: *const Guid,
+                enumerator: *const u16,
+                hwnd_parent: *mut c_void,
+                flags: u32,
+            ) -> *mut c_void;
+            fn SetupDiEnumDeviceInterfaces(
+                device_info_set: *mut c_void,
+                device_info_data: *mut c_void,
+                interface_class_guid: *const Guid,
+                member_index: u32,
+                device_interface_data: *mut SpDeviceInterfaceData,
+            ) -> i32;
+            fn SetupDiDestroyDeviceInfoList(device_info_set: *mut c_void) -> i32;
+        }
+        const DIGCF_PRESENT_AND_INTERFACE: u32 = 0x12;
+        const INVALID_HANDLE: *mut c_void = (-1isize) as *mut c_void;
+        const VDD_ADAPTER_GUID: Guid = Guid {
+            data1: 0x00b41627,
+            data2: 0x04c4,
+            data3: 0x429e,
+            data4: [0xa2, 0x6e, 0x02, 0x65, 0xcf, 0x50, 0xc8, 0xfa],
+        };
+        unsafe {
+            let dev_info = SetupDiGetClassDevsW(
+                &VDD_ADAPTER_GUID,
+                std::ptr::null(),
+                null_mut(),
+                DIGCF_PRESENT_AND_INTERFACE,
+            );
+            if dev_info.is_null() || dev_info == INVALID_HANDLE {
+                return false;
+            }
+            let mut data = SpDeviceInterfaceData {
+                cb_size: std::mem::size_of::<SpDeviceInterfaceData>() as u32,
+                interface_class_guid: Guid {
+                    data1: 0,
+                    data2: 0,
+                    data3: 0,
+                    data4: [0; 8],
+                },
+                flags: 0,
+                reserved: 0,
+            };
+            let ok = SetupDiEnumDeviceInterfaces(
+                dev_info,
+                null_mut(),
+                &VDD_ADAPTER_GUID,
+                0,
+                &mut data,
+            ) != 0;
+            SetupDiDestroyDeviceInfoList(dev_info);
+            ok
+        }
+    }
+
     pub fn is_rdp_gpu_enabled() -> bool {
         let pol = r"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services";
         let hw = read_hklm_dword(pol, "bEnumerateHWBeforeSW") == Some(1);
@@ -459,6 +533,10 @@ mod win_impl {
     }
 
     pub fn is_host_service_installed() -> bool {
+        false
+    }
+
+    pub fn is_virtual_display_driver_installed() -> bool {
         false
     }
 

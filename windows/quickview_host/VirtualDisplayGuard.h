@@ -1,0 +1,372 @@
+#pragma once
+#include <windows.h>
+#include <setupapi.h>
+#include <cfgmgr32.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cwctype>
+#include <string>
+#include <thread>
+#include <vector>
+#include "DisplayModeGuard.h"
+
+namespace quickview_host {
+
+class VirtualDisplayGuard {
+    static constexpr GUID kVddAdapterGuid = {
+        0x00b41627, 0x04c4, 0x429e, {0xa2, 0x6e, 0x02, 0x65, 0xcf, 0x50, 0xc8, 0xfa}};
+    static constexpr DWORD kVddIoctlAdd = 0x0022e004;
+    static constexpr DWORD kVddIoctlRemove = 0x0022a008;
+    static constexpr DWORD kVddIoctlUpdate = 0x0022a00c;
+    static constexpr DWORD kVddIoctlSetRenderAdapter = 0x0022a014;
+
+    HANDLE vdd_ = INVALID_HANDLE_VALUE;
+    int displayIdx_ = -1;
+    std::atomic<bool> heartbeatRunning_{false};
+    std::thread heartbeatThread_;
+    bool active_ = false;
+    bool physicalDisconnected_ = false;
+    std::vector<DISPLAYCONFIG_PATH_INFO> origPaths_;
+    std::vector<DISPLAYCONFIG_MODE_INFO> origModes_;
+
+    static DWORD vddIoControl(HANDLE vdd, DWORD code, const void *data, size_t size) {
+        if (vdd == nullptr || vdd == INVALID_HANDLE_VALUE)
+            return DWORD(-1);
+        BYTE inBuf[32]{};
+        if (data && size > 0)
+            std::memcpy(inBuf, data, std::min(size, sizeof(inBuf)));
+        OVERLAPPED ov{};
+        ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!ov.hEvent)
+            return DWORD(-1);
+        DWORD outBuf = 0;
+        DWORD bytesTransferred = 0;
+        BOOL ok = DeviceIoControl(vdd, code, inBuf, sizeof(inBuf), &outBuf, sizeof(outBuf), nullptr, &ov);
+        if (!ok && GetLastError() != ERROR_IO_PENDING) {
+            CloseHandle(ov.hEvent);
+            return DWORD(-1);
+        }
+        if (!GetOverlappedResultEx(vdd, &ov, &bytesTransferred, 5000, FALSE)) {
+            CloseHandle(ov.hEvent);
+            return DWORD(-1);
+        }
+        CloseHandle(ov.hEvent);
+        return outBuf;
+    }
+
+    static void vddUpdate(HANDLE vdd) { vddIoControl(vdd, kVddIoctlUpdate, nullptr, 0); }
+
+    static int vddAddDisplay(HANDLE vdd) {
+        DWORD res = vddIoControl(vdd, kVddIoctlAdd, nullptr, 0);
+        vddUpdate(vdd);
+        return (res == DWORD(-1)) ? -1 : int(res);
+    }
+
+    static void vddRemoveDisplay(HANDLE vdd, int index) {
+        UINT16 indexData = UINT16(((index & 0xFF) << 8) | ((index >> 8) & 0xFF));
+        vddIoControl(vdd, kVddIoctlRemove, &indexData, sizeof(indexData));
+        vddUpdate(vdd);
+    }
+
+    static bool containsInsensitive(const wchar_t *haystack, const wchar_t *needle) {
+        if (!haystack || !needle || !*needle)
+            return false;
+        std::wstring h(haystack);
+        std::wstring n(needle);
+        for (auto &c : h) c = wchar_t(std::towlower(c));
+        for (auto &c : n) c = wchar_t(std::towlower(c));
+        return h.find(n) != std::wstring::npos;
+    }
+
+    static void vddSetRenderAdapter(HANDLE vdd) {
+        Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory)
+            return;
+        LUID bestLuid{};
+        SIZE_T bestVram = 0;
+        bool found = false;
+        for (UINT i = 0;; ++i) {
+            Microsoft::WRL::ComPtr<IDXGIAdapter1> ad;
+            if (factory->EnumAdapters1(i, &ad) == DXGI_ERROR_NOT_FOUND)
+                break;
+            DXGI_ADAPTER_DESC1 desc{};
+            if (FAILED(ad->GetDesc1(&desc)))
+                continue;
+            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+                continue;
+            if (containsInsensitive(desc.Description, L"Parsec") ||
+                containsInsensitive(desc.Description, L"Microsoft Basic Render"))
+                continue;
+            if (!found || desc.DedicatedVideoMemory > bestVram) {
+                bestLuid = desc.AdapterLuid;
+                bestVram = desc.DedicatedVideoMemory;
+                found = true;
+            }
+        }
+        if (found) {
+            BYTE buf[9]{};
+            std::memcpy(buf + 1, &bestLuid, sizeof(LUID));
+            vddIoControl(vdd, kVddIoctlSetRenderAdapter, buf, sizeof(buf));
+        }
+    }
+
+    static HANDLE openVddHandle() {
+        HDEVINFO devInfo = SetupDiGetClassDevsA(&kVddAdapterGuid, nullptr, nullptr,
+                                               DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+        if (devInfo == INVALID_HANDLE_VALUE)
+            return INVALID_HANDLE_VALUE;
+
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        SP_DEVICE_INTERFACE_DATA devIface{};
+        devIface.cbSize = sizeof(devIface);
+        for (DWORD i = 0; SetupDiEnumDeviceInterfaces(devInfo, nullptr, &kVddAdapterGuid, i, &devIface); ++i) {
+            DWORD detailSize = 0;
+            SetupDiGetDeviceInterfaceDetailA(devInfo, &devIface, nullptr, 0, &detailSize, nullptr);
+            if (detailSize < sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A))
+                continue;
+            auto *detail = static_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_A *>(std::calloc(1, detailSize));
+            if (!detail)
+                continue;
+            detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A);
+            if (SetupDiGetDeviceInterfaceDetailA(devInfo, &devIface, detail, detailSize, &detailSize, nullptr)) {
+                handle = CreateFileA(detail->DevicePath, GENERIC_READ | GENERIC_WRITE,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED |
+                                         FILE_FLAG_WRITE_THROUGH,
+                                     nullptr);
+                if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+                    std::free(detail);
+                    break;
+                }
+                handle = INVALID_HANDLE_VALUE;
+            }
+            std::free(detail);
+        }
+        SetupDiDestroyDeviceInfoList(devInfo);
+        return handle;
+    }
+
+    static bool queryActiveConfig(std::vector<DISPLAYCONFIG_PATH_INFO> &paths,
+                                  std::vector<DISPLAYCONFIG_MODE_INFO> &modes) {
+        paths.clear();
+        modes.clear();
+        UINT32 np = 0, nm = 0;
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS || np == 0)
+            return false;
+        paths.resize(np);
+        modes.resize(std::max<UINT32>(nm, 1));
+        if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) != ERROR_SUCCESS) {
+            paths.clear();
+            modes.clear();
+            return false;
+        }
+        paths.resize(np);
+        modes.resize(nm);
+        return !paths.empty();
+    }
+
+    static bool primarySupportsMode(UINT reqW, UINT reqH) {
+        HMONITOR hmon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        if (!hmon)
+            return false;
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(hmon, &mi))
+            return false;
+        DEVMODEW cur{};
+        cur.dmSize = sizeof(cur);
+        if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &cur))
+            return false;
+        for (DWORD i = 0;; ++i) {
+            DEVMODEW cand{};
+            cand.dmSize = sizeof(cand);
+            if (!EnumDisplaySettingsW(mi.szDevice, i, &cand))
+                break;
+            if (cand.dmPelsWidth == reqW && cand.dmPelsHeight == reqH && cand.dmBitsPerPel == cur.dmBitsPerPel)
+                return true;
+        }
+        return false;
+    }
+
+    static bool findVirtualTargetPath(DISPLAYCONFIG_PATH_INFO &outPath) {
+        UINT32 np = 0, nm = 0;
+        if (GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &np, &nm) != ERROR_SUCCESS || np == 0)
+            return false;
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths(np);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(std::max<UINT32>(nm, 1));
+        if (QueryDisplayConfig(QDC_ALL_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) != ERROR_SUCCESS)
+            return false;
+        paths.resize(np);
+        for (const auto &p : paths) {
+            if (!p.targetInfo.targetAvailable)
+                continue;
+            DISPLAYCONFIG_TARGET_DEVICE_NAME tname{};
+            tname.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            tname.header.size = sizeof(tname);
+            tname.header.adapterId = p.targetInfo.adapterId;
+            tname.header.id = p.targetInfo.id;
+            if (DisplayConfigGetDeviceInfo(&tname.header) != ERROR_SUCCESS)
+                continue;
+            if (containsInsensitive(tname.monitorFriendlyDeviceName, L"ParsecVDA") ||
+                containsInsensitive(tname.monitorDevicePath, L"PSCCDD0")) {
+                outPath = p;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static bool applyPrimaryModeAndDpi(UINT reqW, UINT reqH, int reqDpiPct, UINT &appliedW, UINT &appliedH) {
+        HMONITOR hmon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        if (!hmon)
+            return false;
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(hmon, &mi))
+            return false;
+        DEVMODEW cur{};
+        cur.dmSize = sizeof(cur);
+        if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &cur))
+            return false;
+        appliedW = cur.dmPelsWidth;
+        appliedH = cur.dmPelsHeight;
+
+        if (reqW >= 640 && reqH >= 480 && (cur.dmPelsWidth != reqW || cur.dmPelsHeight != reqH)) {
+            std::vector<DEVMODEW> modes;
+            for (DWORD i = 0;; ++i) {
+                DEVMODEW cand{};
+                cand.dmSize = sizeof(cand);
+                if (!EnumDisplaySettingsW(mi.szDevice, i, &cand))
+                    break;
+                if (cand.dmDisplayOrientation == cur.dmDisplayOrientation)
+                    modes.push_back(cand);
+            }
+            int idx = DisplayModeGuard::pickBestRefreshIndex(modes, reqW, reqH, cur.dmBitsPerPel, 60);
+            if (idx >= 0) {
+                DEVMODEW target = modes[size_t(idx)];
+                target.dmSize = sizeof(target);
+                target.dmDriverExtra = 0;
+                target.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+                if (ChangeDisplaySettingsExW(mi.szDevice, &target, nullptr, CDS_TEST, nullptr) ==
+                        DISP_CHANGE_SUCCESSFUL &&
+                    ChangeDisplaySettingsExW(mi.szDevice, &target, nullptr, 0, nullptr) ==
+                        DISP_CHANGE_SUCCESSFUL) {
+                    appliedW = reqW;
+                    appliedH = reqH;
+                }
+            }
+        }
+        if (reqDpiPct >= 100 && reqDpiPct <= 500)
+            DisplayModeGuard::setDpiPct(mi.szDevice, reqDpiPct);
+        return true;
+    }
+
+    void cleanup() {
+        heartbeatRunning_.store(false, std::memory_order_relaxed);
+        if (heartbeatThread_.joinable())
+            heartbeatThread_.join();
+        if (vdd_ != INVALID_HANDLE_VALUE) {
+            if (displayIdx_ >= 0)
+                vddRemoveDisplay(vdd_, displayIdx_);
+            CloseHandle(vdd_);
+            vdd_ = INVALID_HANDLE_VALUE;
+            displayIdx_ = -1;
+        }
+        if (physicalDisconnected_) {
+            Sleep(400);
+            UINT32 np = 0, nm = 0;
+            if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS || np == 0) {
+                if (!origPaths_.empty()) {
+                    LONG rc = SetDisplayConfig(UINT32(origPaths_.size()), origPaths_.data(),
+                                               UINT32(origModes_.size()), origModes_.data(),
+                                               SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+                    if (rc != ERROR_SUCCESS)
+                        SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+                } else {
+                    SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+                }
+            }
+            physicalDisconnected_ = false;
+            fprintf(stderr, "VirtualDisplayGuard restored physical displays\n");
+        }
+        active_ = false;
+    }
+
+public:
+    VirtualDisplayGuard(UINT reqW, UINT reqH, int reqDpiPct, bool forceVirtualOnly) {
+        queryActiveConfig(origPaths_, origModes_);
+        bool headless = origPaths_.empty();
+        bool physSupportsReq = (!headless && reqW >= 640 && reqH >= 480) ? primarySupportsMode(reqW, reqH) : true;
+        if (!forceVirtualOnly && !headless && (reqW < 640 || reqH < 480 || physSupportsReq))
+            return;
+
+        vdd_ = openVddHandle();
+        if (vdd_ == INVALID_HANDLE_VALUE)
+            return;
+
+        vddSetRenderAdapter(vdd_);
+        displayIdx_ = vddAddDisplay(vdd_);
+        if (displayIdx_ < 0) {
+            CloseHandle(vdd_);
+            vdd_ = INVALID_HANDLE_VALUE;
+            return;
+        }
+
+        heartbeatRunning_.store(true, std::memory_order_relaxed);
+        heartbeatThread_ = std::thread([this]() {
+            while (heartbeatRunning_.load(std::memory_order_relaxed)) {
+                vddUpdate(vdd_);
+                Sleep(80);
+            }
+        });
+
+        DISPLAYCONFIG_PATH_INFO vddPath{};
+        bool foundPath = false;
+        for (int attempt = 0; attempt < 30; ++attempt) {
+            if (findVirtualTargetPath(vddPath)) {
+                foundPath = true;
+                break;
+            }
+            Sleep(100);
+        }
+        if (!foundPath) {
+            cleanup();
+            return;
+        }
+
+        vddPath.flags = DISPLAYCONFIG_PATH_ACTIVE;
+        vddPath.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        vddPath.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        vddPath.sourceInfo.statusFlags = 0;
+        vddPath.targetInfo.statusFlags = 0;
+
+        LONG rc = SetDisplayConfig(1, &vddPath, 0, nullptr,
+                                   SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+        if (rc != ERROR_SUCCESS) {
+            fprintf(stderr, "VirtualDisplayGuard SetDisplayConfig failed rc=%ld\n", rc);
+            cleanup();
+            return;
+        }
+
+        physicalDisconnected_ = true;
+        Sleep(350);
+
+        UINT appliedW = 0, appliedH = 0;
+        applyPrimaryModeAndDpi(reqW, reqH, reqDpiPct, appliedW, appliedH);
+        active_ = true;
+        fprintf(stderr, "VirtualDisplayGuard enabled idx=%d %ux%u@%d%%\n",
+                displayIdx_, appliedW, appliedH, reqDpiPct);
+    }
+
+    bool isActive() const { return active_; }
+    bool isPhysicalDisconnected() const { return physicalDisconnected_; }
+
+    ~VirtualDisplayGuard() { cleanup(); }
+};
+
+} // namespace quickview_host

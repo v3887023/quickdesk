@@ -4,7 +4,7 @@ use crate::config::{decode_key_32, get_computer_name, AppConfig};
 use crate::launcher::{stop_all_tunnels, TunnelMap};
 use crate::platform::{
     get_user_autostart_info, is_host_service_installed, is_rdp_60fps_enabled,
-    is_rdp_disconnect_guard_enabled, is_rdp_gpu_enabled,
+    is_rdp_disconnect_guard_enabled, is_rdp_gpu_enabled, is_virtual_display_driver_installed,
 };
 use crate::protocol::host::{make_host_runtime_state, HostRuntimeState, HostSessionInfo};
 use crate::updater::{current_version, UpdateInfo};
@@ -47,6 +47,7 @@ pub struct AppSnapshot {
     pub autostart_path: String,
     pub autostart_path_mismatch: bool,
     pub host_service_installed: bool,
+    pub virtual_display_driver_installed: bool,
     pub rdp_gpu_enabled: bool,
     pub rdp_60fps_enabled: bool,
     pub rdp_disconnect_guard_enabled: bool,
@@ -68,6 +69,7 @@ pub struct SystemFlags {
     pub autostart_path: String,
     pub autostart_path_mismatch: bool,
     pub host_service_installed: bool,
+    pub virtual_display_driver_installed: bool,
     pub rdp_gpu_enabled: bool,
     pub rdp_60fps_enabled: bool,
     pub rdp_disconnect_guard_enabled: bool,
@@ -169,6 +171,7 @@ impl AppBackend {
             autostart_path,
             autostart_path_mismatch: autostart_enabled && !matches,
             host_service_installed: is_host_service_installed(),
+            virtual_display_driver_installed: is_virtual_display_driver_installed(),
             rdp_gpu_enabled: is_rdp_gpu_enabled(),
             rdp_60fps_enabled: is_rdp_60fps_enabled(),
             rdp_disconnect_guard_enabled: is_rdp_disconnect_guard_enabled(),
@@ -217,6 +220,7 @@ impl AppBackend {
             autostart_path_mismatch: flags.autostart_path_mismatch,
             last_update_error: self.last_update_error.lock().unwrap().clone(),
             host_service_installed: flags.host_service_installed,
+            virtual_display_driver_installed: flags.virtual_display_driver_installed,
             rdp_gpu_enabled: flags.rdp_gpu_enabled,
             rdp_60fps_enabled: flags.rdp_60fps_enabled,
             rdp_disconnect_guard_enabled: flags.rdp_disconnect_guard_enabled,
