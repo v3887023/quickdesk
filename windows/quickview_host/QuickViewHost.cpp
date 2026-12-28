@@ -298,159 +298,171 @@ int wmain(int argc, wchar_t **argv) {
             Sleep(200);
     }
 
-    DxgiCapture capture;
-    if (!capture.init()) {
-        fprintf(stderr, "DxgiCapture init failed\n");
-        closesocket(g_client);
-        return 1;
-    }
-    H264Encoder encoder;
-    if (!encoder.init(capture.device(), capture.context(), capture.width(), capture.height(), bitrateKbps)) {
-        fprintf(stderr, "H264Encoder init failed\n");
-        closesocket(g_client);
-        return 1;
-    }
-
-    uint32_t wh[2] = {htonl(capture.width()), htonl(capture.height())};
-    if (!sendAll(wh, 8)) {
-        closesocket(g_client);
-        return 1;
-    }
-    auto initCursor = capture.initialCursor();
-    if (!initCursor.empty())
-        sendFramed(0x40000000u, 0, 0, initCursor.data(), initCursor.size());
-
-    quickview::ClipboardSync clipSync;
-    WinInput winInput(clipSync, capture.originX(), capture.originY(), capture.width(), capture.height());
-    g_clipCtx.clip = &clipSync;
-    g_clipCtx.input = &winInput;
-    if (parentPid)
-        g_clipCtx.parentProc = OpenProcess(SYNCHRONIZE, FALSE, parentPid);
-
-    std::thread msgThread([&]() {
-        WNDCLASSW wc{};
-        wc.lpfnWndProc = clipWndProc;
-        wc.lpszClassName = L"QuickViewHostClip";
-        RegisterClassW(&wc);
-        HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
-        g_clipCtx.hwnd = hwnd;
-        if (hwnd) {
-            winInput.setClipWindow(hwnd, kClipApplyMsg);
-            AddClipboardFormatListener(hwnd);
-            SetTimer(hwnd, 1, 250, nullptr);
-            MSG msg{};
-            while (GetMessageW(&msg, nullptr, 0, 0) > 0)
-                DispatchMessageW(&msg);
-            RemoveClipboardFormatListener(hwnd);
-            DestroyWindow(hwnd);
-        }
-        g_clipCtx.hwnd = nullptr;
-    });
-
-    LoopbackAudio audio;
-    if (enableAudio) {
-        audio.start([&](const void *bytes, size_t len) {
-            if (winInput.audioMuted.load(std::memory_order_relaxed))
-                return true;
-            return sendAll(bytes, len);
-        });
-    }
-
-    std::thread inputThread([&]() {
-        std::string acc;
-        char buf[8192];
-        while (!g_stopping.load(std::memory_order_relaxed)) {
-            int r = recv(g_client, buf, sizeof(buf), 0);
-            if (r <= 0)
-                break;
-            acc.append(buf, size_t(r));
-            size_t pos = 0;
-            while (true) {
-                size_t nl = acc.find('\n', pos);
-                if (nl == std::string::npos)
-                    break;
-                acc[nl] = '\0';
-                winInput.handleLine(acc.data() + pos);
-                pos = nl + 1;
-            }
-            if (pos > 0)
-                acc.erase(0, pos);
-            if (acc.size() > 1024 * 1024)
-                break;
-        }
-        g_stopping.store(true, std::memory_order_relaxed);
-    });
-
-    bool fineTimer = timeBeginPeriod(1) == TIMERR_NOERROR;
-    uint32_t seq = 0;
-    uint64_t lastEncodeUs = 0;
-    static constexpr uint64_t kMinFrameIntervalUs = 16667;
-    std::vector<BYTE> annexB;
-    std::vector<BYTE> cursorQvc1;
-    int lastBitrate = bitrateKbps;
-
-    while (!g_stopping.load(std::memory_order_relaxed)) {
-        int reqBr = winInput.requestedBitrateKbps.load(std::memory_order_relaxed);
-        if (reqBr > 0 && reqBr != lastBitrate) {
-            lastBitrate = reqBr;
-            encoder.setBitrate(reqBr);
-        }
-        if (winInput.capturePaused.load(std::memory_order_relaxed)) {
-            Sleep(50);
-            continue;
-        }
-        uint64_t now = nowUs();
-        if (lastEncodeUs && now - lastEncodeUs < kMinFrameIntervalUs) {
-            uint64_t remainUs = kMinFrameIntervalUs - (now - lastEncodeUs);
-            DWORD ms = DWORD(remainUs / 1000);
-            if (ms > 0)
-                Sleep(ms);
-            else
-                Sleep(1);
-            continue;
-        }
-        bool hasNewFrame = false;
-        if (!capture.acquire(16, hasNewFrame, cursorQvc1))
+    int exitCode = 0;
+    do {
+        DxgiCapture capture;
+        if (!capture.init()) {
+            fprintf(stderr, "DxgiCapture init failed\n");
+            exitCode = 1;
             break;
-        if (!cursorQvc1.empty()) {
-            if (!sendFramed(0x40000000u, 0, 0, cursorQvc1.data(), cursorQvc1.size()))
-                break;
         }
-        if (hasNewFrame || seq == 0) {
-            bool forceIdr = (seq == 0) || winInput.forceKeyframe.exchange(false, std::memory_order_relaxed);
-            uint64_t ts = nowUs();
-            if (encoder.encode(capture.frameTexture(), ts, forceIdr, annexB) && !annexB.empty()) {
-                lastEncodeUs = ts;
-                ++seq;
-                if (!sendFramed(0, seq, ts, annexB.data(), annexB.size()))
+        H264Encoder encoder;
+        if (!encoder.init(capture.device(), capture.context(), capture.width(), capture.height(), bitrateKbps)) {
+            fprintf(stderr, "H264Encoder init failed\n");
+            exitCode = 1;
+            break;
+        }
+
+        uint32_t wh[2] = {htonl(capture.width()), htonl(capture.height())};
+        if (!sendAll(wh, 8)) {
+            exitCode = 1;
+            break;
+        }
+        auto initCursor = capture.initialCursor();
+        if (!initCursor.empty())
+            sendFramed(0x40000000u, 0, 0, initCursor.data(), initCursor.size());
+
+        quickview::ClipboardSync clipSync;
+        WinInput winInput(clipSync, capture.originX(), capture.originY(), capture.width(), capture.height());
+        g_clipCtx.clip = &clipSync;
+        g_clipCtx.input = &winInput;
+        if (parentPid)
+            g_clipCtx.parentProc = OpenProcess(SYNCHRONIZE, FALSE, parentPid);
+
+        std::thread msgThread([&]() {
+            WNDCLASSW wc{};
+            wc.lpfnWndProc = clipWndProc;
+            wc.lpszClassName = L"QuickViewHostClip";
+            RegisterClassW(&wc);
+            HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+            g_clipCtx.hwnd = hwnd;
+            if (hwnd) {
+                winInput.setClipWindow(hwnd, kClipApplyMsg);
+                AddClipboardFormatListener(hwnd);
+                SetTimer(hwnd, 1, 250, nullptr);
+                MSG msg{};
+                while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+                    DispatchMessageW(&msg);
+                RemoveClipboardFormatListener(hwnd);
+                DestroyWindow(hwnd);
+            }
+            g_clipCtx.hwnd = nullptr;
+        });
+
+        LoopbackAudio audio;
+        if (enableAudio) {
+            audio.start([&](const void *bytes, size_t len) {
+                if (winInput.audioMuted.load(std::memory_order_relaxed))
+                    return true;
+                return sendAll(bytes, len);
+            });
+        }
+
+        std::thread inputThread([&]() {
+            std::string acc;
+            char buf[8192];
+            while (!g_stopping.load(std::memory_order_relaxed)) {
+                int r = recv(g_client, buf, sizeof(buf), 0);
+                if (r <= 0)
+                    break;
+                acc.append(buf, size_t(r));
+                size_t pos = 0;
+                while (true) {
+                    size_t nl = acc.find('\n', pos);
+                    if (nl == std::string::npos)
+                        break;
+                    acc[nl] = '\0';
+                    winInput.handleLine(acc.data() + pos);
+                    pos = nl + 1;
+                }
+                if (pos > 0)
+                    acc.erase(0, pos);
+                if (acc.size() > 1024 * 1024)
                     break;
             }
-        }
-    }
+            g_stopping.store(true, std::memory_order_relaxed);
+        });
 
-    g_stopping.store(true, std::memory_order_relaxed);
-    if (fineTimer)
-        timeEndPeriod(1);
-    audio.stop();
-    winInput.releaseAll();
+        bool fineTimer = timeBeginPeriod(1) == TIMERR_NOERROR;
+        uint32_t seq = 0;
+        uint64_t lastEncodeUs = 0;
+        static constexpr uint64_t kMinFrameIntervalUs = 16667;
+        std::vector<BYTE> annexB;
+        std::vector<BYTE> cursorQvc1;
+        int lastBitrate = bitrateKbps;
+
+        while (!g_stopping.load(std::memory_order_relaxed)) {
+            int reqBr = winInput.requestedBitrateKbps.load(std::memory_order_relaxed);
+            if (reqBr > 0 && reqBr != lastBitrate) {
+                lastBitrate = reqBr;
+                encoder.setBitrate(reqBr);
+            }
+            if (winInput.capturePaused.load(std::memory_order_relaxed)) {
+                Sleep(50);
+                continue;
+            }
+            uint64_t now = nowUs();
+            if (lastEncodeUs && now - lastEncodeUs < kMinFrameIntervalUs) {
+                uint64_t remainUs = kMinFrameIntervalUs - (now - lastEncodeUs);
+                DWORD ms = DWORD(remainUs / 1000);
+                if (ms > 0)
+                    Sleep(ms);
+                else
+                    Sleep(1);
+                continue;
+            }
+            bool hasNewFrame = false;
+            if (!capture.acquire(16, hasNewFrame, cursorQvc1))
+                break;
+            if (!cursorQvc1.empty()) {
+                if (!sendFramed(0x40000000u, 0, 0, cursorQvc1.data(), cursorQvc1.size()))
+                    break;
+            }
+            if (hasNewFrame || seq == 0) {
+                bool forceIdr = (seq == 0) || winInput.forceKeyframe.exchange(false, std::memory_order_relaxed);
+                uint64_t ts = nowUs();
+                if (encoder.encode(capture.frameTexture(), ts, forceIdr, annexB) && !annexB.empty()) {
+                    lastEncodeUs = ts;
+                    ++seq;
+                    if (!sendFramed(0, seq, ts, annexB.data(), annexB.size()))
+                        break;
+                }
+            }
+        }
+
+        g_stopping.store(true, std::memory_order_relaxed);
+        if (fineTimer)
+            timeEndPeriod(1);
+        audio.stop();
+        winInput.releaseAll();
+        if (g_client != INVALID_SOCKET) {
+            shutdown(g_client, SD_BOTH);
+            closesocket(g_client);
+            g_client = INVALID_SOCKET;
+        }
+        if (g_clipCtx.hwnd)
+            PostMessage(g_clipCtx.hwnd, WM_QUIT, 0, 0);
+        if (inputThread.joinable())
+            inputThread.join();
+        if (msgThread.joinable())
+            msgThread.join();
+        g_clipCtx.clip = nullptr;
+        g_clipCtx.input = nullptr;
+        if (g_clipCtx.parentProc) {
+            CloseHandle(g_clipCtx.parentProc);
+            g_clipCtx.parentProc = nullptr;
+        }
+    } while (false);
+
     if (g_client != INVALID_SOCKET) {
         shutdown(g_client, SD_BOTH);
         closesocket(g_client);
         g_client = INVALID_SOCKET;
     }
-    if (g_clipCtx.hwnd)
-        PostMessage(g_clipCtx.hwnd, WM_QUIT, 0, 0);
-    if (inputThread.joinable())
-        inputThread.join();
-    if (msgThread.joinable())
-        msgThread.join();
-    if (g_clipCtx.parentProc) {
-        CloseHandle(g_clipCtx.parentProc);
-        g_clipCtx.parentProc = nullptr;
-    }
 
     MFShutdown();
     CoUninitialize();
     WSACleanup();
-    return 0;
+    displayGuard.reset();
+    return exitCode;
 }
