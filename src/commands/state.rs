@@ -47,6 +47,7 @@ pub struct AppSnapshot {
     pub autostart_path: String,
     pub autostart_path_mismatch: bool,
     pub host_service_installed: bool,
+    pub host_service_running: bool,
     pub virtual_display_driver_installed: bool,
     pub rdp_gpu_enabled: bool,
     pub rdp_60fps_enabled: bool,
@@ -69,6 +70,7 @@ pub struct SystemFlags {
     pub autostart_path: String,
     pub autostart_path_mismatch: bool,
     pub host_service_installed: bool,
+    pub host_service_running: bool,
     pub virtual_display_driver_installed: bool,
     pub rdp_gpu_enabled: bool,
     pub rdp_60fps_enabled: bool,
@@ -171,6 +173,16 @@ impl AppBackend {
             autostart_path,
             autostart_path_mismatch: autostart_enabled && !matches,
             host_service_installed: is_host_service_installed(),
+            host_service_running: {
+                #[cfg(windows)]
+                {
+                    crate::agent::query_system_agent("status").is_some()
+                }
+                #[cfg(not(windows))]
+                {
+                    false
+                }
+            },
             virtual_display_driver_installed: is_virtual_display_driver_installed(),
             rdp_gpu_enabled: is_rdp_gpu_enabled(),
             rdp_60fps_enabled: is_rdp_60fps_enabled(),
@@ -220,6 +232,7 @@ impl AppBackend {
             autostart_path_mismatch: flags.autostart_path_mismatch,
             last_update_error: self.last_update_error.lock().unwrap().clone(),
             host_service_installed: flags.host_service_installed,
+            host_service_running: flags.host_service_running,
             virtual_display_driver_installed: flags.virtual_display_driver_installed,
             rdp_gpu_enabled: flags.rdp_gpu_enabled,
             rdp_60fps_enabled: flags.rdp_60fps_enabled,

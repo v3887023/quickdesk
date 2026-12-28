@@ -13,6 +13,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "DesktopSwitch.h"
 #include "DisplayModeGuard.h"
 
 #ifndef SDC_VIRTUAL_MODE_AWARE
@@ -37,6 +38,10 @@ class VirtualDisplayGuard {
     bool physicalDisconnected_ = false;
     std::vector<DISPLAYCONFIG_PATH_INFO> origPaths_;
     std::vector<DISPLAYCONFIG_MODE_INFO> origModes_;
+    HDESK ccdDesk_ = nullptr;
+    std::wstring ccdDeskName_;
+
+    void syncDesktop() { syncThreadToInputDesktop(ccdDesk_, ccdDeskName_); }
 
     static DWORD vddIoControl(HANDLE vdd, DWORD code, const void *data, size_t size) {
         if (vdd == nullptr || vdd == INVALID_HANDLE_VALUE)
@@ -287,6 +292,7 @@ class VirtualDisplayGuard {
     }
 
     void cleanup() {
+        syncDesktop();
         heartbeatRunning_.store(false, std::memory_order_relaxed);
         if (heartbeatThread_.joinable())
             heartbeatThread_.join();
@@ -315,6 +321,10 @@ class VirtualDisplayGuard {
             fprintf(stderr, "VirtualDisplayGuard restored physical displays\n");
         }
         active_ = false;
+        if (ccdDesk_) {
+            CloseDesktop(ccdDesk_);
+            ccdDesk_ = nullptr;
+        }
     }
 
     static bool applyVirtualOnlyTopology(DISPLAYCONFIG_PATH_INFO vddPath, UINT reqW, UINT reqH) {
@@ -372,11 +382,21 @@ class VirtualDisplayGuard {
             return true;
         }
         fprintf(stderr, "VirtualDisplayGuard CCD attempt3 rc=%ld\n", rc3);
+
+        LONG rc4 = SetDisplayConfig(1, &p, 0, nullptr,
+                                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+        if (rc4 == ERROR_SUCCESS) {
+            fprintf(stderr, "VirtualDisplayGuard CCD switched (USE_SUPPLIED no-mode)\n");
+            return true;
+        }
+        fprintf(stderr, "VirtualDisplayGuard CCD attempt4 rc=%ld\n", rc4);
         return false;
     }
 
 public:
     VirtualDisplayGuard(UINT reqW, UINT reqH, int reqDpiPct, bool forceVirtualOnly) {
+        syncDesktop();
+        fprintf(stderr, "VirtualDisplayGuard desktop=%ls\n", ccdDeskName_.c_str());
         queryActiveConfig(origPaths_, origModes_);
         bool headless = origPaths_.empty();
         bool physSupportsReq = (!headless && reqW >= 640 && reqH >= 480) ? primarySupportsMode(reqW, reqH) : true;

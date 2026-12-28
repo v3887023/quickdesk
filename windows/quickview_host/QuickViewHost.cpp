@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <mfapi.h>
 #include <timeapi.h>
+#include <fcntl.h>
+#include <io.h>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -248,9 +250,18 @@ int wmain(int argc, wchar_t **argv) {
     }
 
     if (!logFile.empty()) {
-        FILE *errFile = nullptr;
-        if (_wfreopen_s(&errFile, logFile.c_str(), L"w", stderr) == 0 && errFile) {
-            setvbuf(stderr, nullptr, _IONBF, 0);
+        HANDLE hLog = CreateFileW(logFile.c_str(), GENERIC_WRITE,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                  CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hLog != INVALID_HANDLE_VALUE) {
+            int fd = _open_osfhandle(reinterpret_cast<intptr_t>(hLog), _O_WRONLY | _O_TEXT);
+            if (fd != -1) {
+                _dup2(fd, _fileno(stderr));
+                _close(fd);
+                setvbuf(stderr, nullptr, _IONBF, 0);
+            } else {
+                CloseHandle(hLog);
+            }
         }
     }
 
@@ -334,7 +345,12 @@ int wmain(int argc, wchar_t **argv) {
 
     std::unique_ptr<DisplayModeGuard> displayGuard;
     if ((!vddGuard || !vddGuard->isActive()) && reqW >= 640 && reqH >= 480) {
+        HDESK modeDesk = nullptr;
+        std::wstring modeDeskName;
+        syncThreadToInputDesktop(modeDesk, modeDeskName);
         displayGuard = std::make_unique<DisplayModeGuard>(reqW, reqH, reqDpi);
+        if (modeDesk)
+            CloseDesktop(modeDesk);
         if (displayGuard->didSwitch())
             Sleep(200);
     }

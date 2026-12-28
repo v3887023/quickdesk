@@ -137,7 +137,10 @@ export function HostView({ snap, onToast }: HostViewProps) {
           {[
             {
               key: "autostart",
-              label: "后台服务自启 (SYSTEM · 支持锁屏/UAC)",
+              label:
+                snap.host_service_installed && snap.host_service_running === false
+                  ? "后台服务自启 (SYSTEM · 已安装但未运行，重开即可恢复)"
+                  : "后台服务自启 (SYSTEM · 支持锁屏/UAC)",
               title: "以 SYSTEM 权限后台运行被控服务：支持 Windows 锁屏界面、UAC 提权弹窗与开机免登录远控",
               checked: snap.host_service_installed,
               onToggle: () => api.installHostAutostart(!snap.host_service_installed),

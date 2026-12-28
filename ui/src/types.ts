@@ -146,6 +146,7 @@ export interface AppSnapshot {
   autostart_path_mismatch: boolean;
   last_update_error: string | null;
   host_service_installed: boolean;
+  host_service_running?: boolean;
   virtual_display_driver_installed: boolean;
   rdp_gpu_enabled: boolean;
   rdp_60fps_enabled: boolean;
