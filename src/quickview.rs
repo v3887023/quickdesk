@@ -19,7 +19,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 mod viewer;
 use crate::workspace::SessionViews;
-#[cfg(feature = "dev-instance")]
+#[cfg(feature = "tauri-workspace")]
 use crate::workspace;
 use zeroize::Zeroizing;
 
@@ -162,13 +162,13 @@ async fn run_relay(
     .await?;
     span.mark("relay_mac_authenticated");
 
-    #[cfg(feature = "dev-instance")]
+    #[cfg(feature = "tauri-workspace")]
     let mut view = if workspace::tauri_active() {
         Some(SessionViews::open_mac(&d.id, &d.name).await?)
     } else {
         None
     };
-    #[cfg(not(feature = "dev-instance"))]
+    #[cfg(not(feature = "tauri-workspace"))]
     let mut view: Option<SessionViews> = None;
 
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -192,7 +192,7 @@ async fn run_relay(
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .creation_flags(0x08000000);
-    #[cfg(feature = "dev-instance")]
+    #[cfg(feature = "tauri-workspace")]
     if let Some(tab) = &view {
         command
             .env("QUICKDESK_VIEW_PARENT", tab.primary_panel()?.to_string())
@@ -285,13 +285,13 @@ async fn run_lan_ssh(d: &DeviceConfig, notify: &Notify, span: &crate::diagnostic
         exe.is_file(),
         "缺少 QuickViewCursor.exe，请构建 Mac 查看器组件"
     );
-    #[cfg(feature = "dev-instance")]
+    #[cfg(feature = "tauri-workspace")]
     let mut view = if workspace::tauri_active() {
         Some(SessionViews::open_mac(&d.id, &d.name).await?)
     } else {
         None
     };
-    #[cfg(not(feature = "dev-instance"))]
+    #[cfg(not(feature = "tauri-workspace"))]
     let mut view: Option<SessionViews> = None;
     let host = ip.to_string();
     let script = include_str!("quickview/start.sh").replace('\r', "");
@@ -350,7 +350,7 @@ async fn run_lan_ssh(d: &DeviceConfig, notify: &Notify, span: &crate::diagnostic
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .creation_flags(0x08000000);
-    #[cfg(feature = "dev-instance")]
+    #[cfg(feature = "tauri-workspace")]
     if let Some(tab) = &view {
         command
             .env("QUICKDESK_VIEW_PARENT", tab.primary_panel()?.to_string())

@@ -188,7 +188,7 @@ impl SessionViews {
         Self::open_inner(device, title, screens, fullscreen, false).await
     }
 
-    #[cfg(all(windows, feature = "dev-instance"))]
+    #[cfg(all(windows, feature = "tauri-workspace"))]
     pub async fn open_mac(device: &str, title: &str) -> Result<Self> {
         anyhow::ensure!(
             tauri_active(),
@@ -197,7 +197,7 @@ impl SessionViews {
         Self::open_inner(device, title, 1, false, true).await
     }
 
-    #[cfg(all(windows, feature = "dev-instance"))]
+    #[cfg(all(windows, feature = "tauri-workspace"))]
     pub fn primary_panel(&self) -> Result<isize> {
         self.panels.first().copied().context("未创建主屏面板")
     }
