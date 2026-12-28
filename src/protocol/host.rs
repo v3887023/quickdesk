@@ -631,7 +631,7 @@ async fn handle_peer_stream_direct(
     }
     #[cfg(windows)]
     if pf.host == MAC_HOST {
-        let requested_size = parse_requested_size(&login.my_platform);
+        let requested_display = parse_requested_size(&login.my_platform);
         return tokio::select! {
             _ = cancel.cancelled() => Ok(()),
             result = crate::win_quickview_host::handle_session(
@@ -640,7 +640,7 @@ async fn handle_peer_stream_direct(
                 client_label,
                 pf.port,
                 is_lan_direct,
-                requested_size,
+                requested_display,
                 callbacks,
                 span,
                 cancel.clone(),
@@ -751,12 +751,19 @@ async fn handle_peer_stream_direct(
     Ok(())
 }
 
-pub(crate) fn parse_requested_size(platform: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_requested_size(platform: &str) -> Option<(u32, u32, Option<u32>)> {
     for seg in platform.split(';').skip(1) {
-        if let Some((ws, hs)) = seg.trim().split_once('x') {
+        let (wh_part, scale_part) = match seg.trim().split_once('@') {
+            Some((wh, s)) => (wh.trim(), Some(s.trim())),
+            None => (seg.trim(), None),
+        };
+        if let Some((ws, hs)) = wh_part.split_once('x') {
             if let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>()) {
                 if (640..=7680).contains(&w) && (480..=4320).contains(&h) {
-                    return Some((w & !1, h & !1));
+                    let scale = scale_part
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .filter(|s| (100..=500).contains(s));
+                    return Some((w & !1, h & !1, scale));
                 }
             }
         }
@@ -826,13 +833,27 @@ mod tests {
     #[test]
     fn parse_requested_size_validates_and_rounds_even() {
         assert_eq!(parse_requested_size("Windows"), None);
-        assert_eq!(parse_requested_size("Windows;2560x1440"), Some((2560, 1440)));
-        assert_eq!(parse_requested_size("Windows;2561x1441"), Some((2560, 1440)));
+        assert_eq!(
+            parse_requested_size("Windows;2560x1440"),
+            Some((2560, 1440, None))
+        );
+        assert_eq!(
+            parse_requested_size("Windows;2560x1440@125"),
+            Some((2560, 1440, Some(125)))
+        );
+        assert_eq!(
+            parse_requested_size("Windows;2561x1441@150"),
+            Some((2560, 1440, Some(150)))
+        );
+        assert_eq!(
+            parse_requested_size("Windows;2560x1440@50"),
+            Some((2560, 1440, None))
+        );
         assert_eq!(parse_requested_size("Windows;320x240"), None);
         assert_eq!(parse_requested_size("Windows;9000x1440"), None);
         assert_eq!(
             parse_requested_size("Windows;foo;1920x1080"),
-            Some((1920, 1080))
+            Some((1920, 1080, None))
         );
     }
 }

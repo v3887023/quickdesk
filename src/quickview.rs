@@ -127,7 +127,7 @@ pub async fn run(
 }
 
 #[cfg(feature = "tauri-workspace")]
-fn preferred_display_size(panel_hwnd: Option<isize>) -> Option<(u32, u32)> {
+fn preferred_display_size(panel_hwnd: Option<isize>) -> Option<(u32, u32, Option<u32>)> {
     use std::mem::size_of;
     use windows_sys::Win32::Foundation::{HWND, POINT};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -135,6 +135,7 @@ fn preferred_display_size(panel_hwnd: Option<isize>) -> Option<(u32, u32)> {
         ENUM_CURRENT_SETTINGS, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
         MONITOR_DEFAULTTOPRIMARY,
     };
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
     unsafe {
         let hmon = match panel_hwnd.filter(|&h| h != 0) {
@@ -155,7 +156,16 @@ fn preferred_display_size(panel_hwnd: Option<isize>) -> Option<(u32, u32)> {
             return None;
         }
         if (640..=7680).contains(&dm.dmPelsWidth) && (480..=4320).contains(&dm.dmPelsHeight) {
-            Some((dm.dmPelsWidth & !1, dm.dmPelsHeight & !1))
+            let mut dpi_x: u32 = 0;
+            let mut dpi_y: u32 = 0;
+            let scale_pct = if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0
+                && dpi_x >= 96
+            {
+                Some(((dpi_x * 100 + 48) / 96).clamp(100, 500))
+            } else {
+                None
+            };
+            Some((dm.dmPelsWidth & !1, dm.dmPelsHeight & !1, scale_pct))
         } else {
             None
         }
@@ -163,7 +173,7 @@ fn preferred_display_size(panel_hwnd: Option<isize>) -> Option<(u32, u32)> {
 }
 
 #[cfg(not(feature = "tauri-workspace"))]
-fn preferred_display_size(_panel_hwnd: Option<isize>) -> Option<(u32, u32)> {
+fn preferred_display_size(_panel_hwnd: Option<isize>) -> Option<(u32, u32, Option<u32>)> {
     None
 }
 
