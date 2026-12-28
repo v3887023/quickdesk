@@ -1,8 +1,19 @@
 #pragma once
 #include <windows.h>
+#include <cstdio>
 #include <string>
 
 namespace quickview_host {
+
+inline std::wstring desktopName(HDESK desk) {
+    if (!desk)
+        return {};
+    wchar_t buf[128]{};
+    DWORD needed = 0;
+    if (GetUserObjectInformationW(desk, UOI_NAME, buf, sizeof(buf), &needed))
+        return buf;
+    return {};
+}
 
 inline bool syncThreadToInputDesktop(HDESK &curDesk, std::wstring &curName) {
     HDESK desk = OpenInputDesktop(0, FALSE, GENERIC_ALL);
@@ -14,18 +25,18 @@ inline bool syncThreadToInputDesktop(HDESK &curDesk, std::wstring &curName) {
     if (!desk)
         return false;
 
-    wchar_t buf[128]{};
-    DWORD needed = 0;
-    std::wstring nextName;
-    if (GetUserObjectInformationW(desk, UOI_NAME, buf, sizeof(buf), &needed))
-        nextName = buf;
+    std::wstring nextName = desktopName(desk);
+    std::wstring actualThreadDesk = desktopName(GetThreadDesktop(GetCurrentThreadId()));
 
-    if (curDesk && !nextName.empty() && nextName == curName) {
+    if (!nextName.empty() && actualThreadDesk == nextName) {
+        curName = nextName;
         CloseDesktop(desk);
         return false;
     }
 
     if (!SetThreadDesktop(desk)) {
+        fprintf(stderr, "syncThreadToInputDesktop SetThreadDesktop(%ls) failed err=%lu (was %ls)\n",
+                nextName.c_str(), GetLastError(), actualThreadDesk.c_str());
         CloseDesktop(desk);
         return false;
     }

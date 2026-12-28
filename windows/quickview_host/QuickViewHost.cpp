@@ -6,6 +6,7 @@
 #include <timeapi.h>
 #include <fcntl.h>
 #include <io.h>
+#include <share.h>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -99,17 +100,32 @@ static void sendHostClipboard(HWND hwnd) {
     if (!g_clipCtx.clip || g_stopping.load(std::memory_order_relaxed))
         return;
     std::vector<std::wstring> files;
-    if (g_clipCtx.clip->captureFilesForMac(hwnd, files)) {
+    bool busy = false;
+    bool hasDrop = false;
+    std::string skipReason;
+    if (g_clipCtx.clip->captureFilesForMac(hwnd, files, &busy, &hasDrop, &skipReason)) {
         uint32_t batchId = ++g_clipCtx.fileBatchSeq;
         std::thread([batchId, files = std::move(files)]() {
             uint32_t count = uint32_t(files.size());
+            uint32_t sentCount = 0;
+            uint64_t totalBytes = 0;
+            fprintf(stderr, "QuickViewHost clip sending batch=%u files=%u\n", batchId, count);
             for (uint32_t idx = 0; idx < count && !g_stopping && g_clipCtx.fileBatchSeq.load() == batchId; ++idx) {
                 std::filesystem::path fp(files[idx]);
                 std::error_code ec;
                 uint64_t fsz = std::filesystem::file_size(fp, ec);
-                if (ec) continue;
+                if (ec) {
+                    fprintf(stderr, "QuickViewHost clip file_size failed batch=%u idx=%u\n", batchId, idx);
+                    continue;
+                }
                 std::string nameUtf8 = quickview::ClipboardSync::wideToUtf8(fp.filename().wstring());
-                if (nameUtf8.empty() || nameUtf8.size() > 1024) continue;
+                if (nameUtf8.empty() || nameUtf8.size() > 1024)
+                    continue;
+                FILE *f = _wfsopen(files[idx].c_str(), L"rb", _SH_DENYNO);
+                if (!f) {
+                    fprintf(stderr, "QuickViewHost clip open failed errno=%d file=%s\n", errno, nameUtf8.c_str());
+                    continue;
+                }
                 std::vector<BYTE> start(22 + nameUtf8.size());
                 uint32_t bBE = htonl(batchId), iBE = htonl(idx), cBE = htonl(count);
                 uint64_t sBE = hton64(fsz);
@@ -120,10 +136,10 @@ static void sendHostClipboard(HWND hwnd) {
                 std::memcpy(start.data() + 12, &sBE, 8);
                 std::memcpy(start.data() + 20, &nBE, 2);
                 std::memcpy(start.data() + 22, nameUtf8.data(), nameUtf8.size());
-                if (!sendFramed(0x10000000u, 1, 0, start.data(), start.size()))
+                if (!sendFramed(0x10000000u, 1, 0, start.data(), start.size())) {
+                    fclose(f);
                     return;
-                FILE *f = nullptr;
-                if (_wfopen_s(&f, files[idx].c_str(), L"rb") != 0 || !f) continue;
+                }
                 std::vector<BYTE> buf(8 + 65536);
                 std::memcpy(buf.data(), &bBE, 4);
                 std::memcpy(buf.data() + 4, &iBE, 4);
@@ -134,42 +150,32 @@ static void sendHostClipboard(HWND hwnd) {
                         fclose(f);
                         return;
                     }
+                    totalBytes += got;
                 }
                 fclose(f);
+                ++sentCount;
             }
-            if (!g_stopping && g_clipCtx.fileBatchSeq.load() == batchId) {
+            if (sentCount > 0 && !g_stopping && g_clipCtx.fileBatchSeq.load() == batchId) {
                 uint32_t bBE = htonl(batchId);
-                sendFramed(0x10000000u, 3, 0, &bBE, 4);
+                if (sendFramed(0x10000000u, 3, 0, &bBE, 4)) {
+                    fprintf(stderr, "QuickViewHost clip sent batch=%u files=%u bytes=%llu\n",
+                            batchId, sentCount, static_cast<unsigned long long>(totalBytes));
+                }
             }
         }).detach();
         return;
     }
-
-    // Read UTF-8 text via captureForMac? Wait: captureForMac returns "C <b64>\n", so send raw UTF-8 instead.
-    if (!IsClipboardFormatAvailable(CF_UNICODETEXT))
+    if (busy)
         return;
-    if (!OpenClipboard(hwnd))
+    if (hasDrop) {
+        if (!skipReason.empty())
+            fprintf(stderr, "QuickViewHost clip skip: %s\n", skipReason.c_str());
         return;
-    std::string utf8;
-    HANDLE h = GetClipboardData(CF_UNICODETEXT);
-    if (h) {
-        auto *src = static_cast<const wchar_t *>(GlobalLock(h));
-        if (src) {
-            int len = WideCharToMultiByte(CP_UTF8, 0, src, -1, nullptr, 0, nullptr, nullptr);
-            if (len > 1 && len <= 512 * 1024 + 1) {
-                utf8.resize(size_t(len - 1));
-                WideCharToMultiByte(CP_UTF8, 0, src, -1, utf8.data(), len - 1, nullptr, nullptr);
-            }
-            GlobalUnlock(h);
-        }
     }
-    CloseClipboard();
-    if (!utf8.empty()) {
-        static std::string lastText;
-        if (utf8 != lastText) {
-            lastText = utf8;
-            sendFramed(0x20000000u, 0, 0, utf8.data(), utf8.size());
-        }
+
+    std::string utf8;
+    if (g_clipCtx.clip->captureTextUtf8(hwnd, utf8, &busy) && !utf8.empty()) {
+        sendFramed(0x20000000u, 0, 0, utf8.data(), utf8.size());
     }
 }
 
@@ -196,6 +202,10 @@ static LRESULT CALLBACK clipWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_TIMER) {
         if (g_clipCtx.privacy)
             g_clipCtx.privacy->refreshBounds();
+        if (g_clipCtx.clip) {
+            g_clipCtx.clip->applyIncoming(hwnd);
+            sendHostClipboard(hwnd);
+        }
         if (g_stopping.load(std::memory_order_relaxed) ||
             (g_clipCtx.parentProc && WaitForSingleObject(g_clipCtx.parentProc, 0) == WAIT_OBJECT_0)) {
             g_stopping.store(true, std::memory_order_relaxed);
@@ -405,7 +415,9 @@ int wmain(int argc, wchar_t **argv) {
                 winInput.setPrivacyMsg(kPrivacyMsg);
                 if (privacyScreen && !(vddGuard && vddGuard->isPhysicalDisconnected()))
                     privacyOverlay.enable();
-                AddClipboardFormatListener(hwnd);
+                clipSync.initClipboardSeq();
+                if (!AddClipboardFormatListener(hwnd))
+                    fprintf(stderr, "QuickViewHost AddClipboardFormatListener failed err=%lu\n", GetLastError());
                 SetTimer(hwnd, 1, 250, nullptr);
                 MSG msg{};
                 while (GetMessageW(&msg, nullptr, 0, 0) > 0)
@@ -427,6 +439,7 @@ int wmain(int argc, wchar_t **argv) {
         }
 
         std::thread inputThread([&]() {
+            winInput.attachInputThread();
             std::string acc;
             char buf[8192];
             while (!g_stopping.load(std::memory_order_relaxed)) {
@@ -448,6 +461,7 @@ int wmain(int argc, wchar_t **argv) {
                 if (acc.size() > 1024 * 1024)
                     break;
             }
+            winInput.detachInputThread();
             g_stopping.store(true, std::memory_order_relaxed);
         });
 

@@ -4,6 +4,7 @@
 #include "Workspace.h"
 #include "WorkspaceKeys.h"
 #include <filesystem>
+#include <share.h>
 #include <thread>
 #include <windowsx.h>
 
@@ -20,6 +21,7 @@ static void sendFilesToMacAsync(std::vector<std::wstring> paths) {
     uint32_t batchId = ++winFileBatchSeq;
     std::thread([batchId, paths = std::move(paths)]() {
         uint32_t fileCount = uint32_t(paths.size());
+        uint32_t sentCount = 0;
         for (uint32_t idx = 0; idx < fileCount && !stopping && winFileBatchSeq.load() == batchId; ++idx) {
             std::filesystem::path fp(paths[idx]);
             std::error_code ec;
@@ -29,14 +31,16 @@ static void sendFilesToMacAsync(std::vector<std::wstring> paths) {
             std::string nameUtf8 = ClipboardSync::wideToUtf8(fp.filename().wstring());
             if (nameUtf8.empty())
                 continue;
+            FILE *f = _wfsopen(paths[idx].c_str(), L"rb", _SH_DENYNO);
+            if (!f)
+                continue;
             std::string start = "FS " + std::to_string(batchId) + " " + std::to_string(idx) + " " +
                                 std::to_string(fileCount) + " " + std::to_string(fsize) + " " +
                                 ClipboardSync::encodeBase64(nameUtf8.data(), nameUtf8.size()) + "\n";
-            if (!transmit(start.data(), int(start.size())))
+            if (!transmit(start.data(), int(start.size()))) {
+                fclose(f);
                 return;
-            FILE *f = nullptr;
-            if (_wfopen_s(&f, paths[idx].c_str(), L"rb") != 0 || !f)
-                continue;
+            }
             std::vector<BYTE> buf(48 * 1024);
             while (!stopping && winFileBatchSeq.load() == batchId) {
                 size_t got = fread(buf.data(), 1, buf.size(), f);
@@ -50,8 +54,9 @@ static void sendFilesToMacAsync(std::vector<std::wstring> paths) {
                 }
             }
             fclose(f);
+            ++sentCount;
         }
-        if (!stopping && winFileBatchSeq.load() == batchId) {
+        if (sentCount > 0 && !stopping && winFileBatchSeq.load() == batchId) {
             std::string end = "FE " + std::to_string(batchId) + "\n";
             transmit(end.data(), int(end.size()));
         }
@@ -62,12 +67,16 @@ static void syncClipboardToMac(HWND hwnd) {
     if (probe || !hasImage || stopping || !clip)
         return;
     std::vector<std::wstring> files;
-    if (clipboardSync.captureFilesForMac(clip, files)) {
+    bool busy = false;
+    bool hasDrop = false;
+    if (clipboardSync.captureFilesForMac(clip, files, &busy, &hasDrop)) {
         sendFilesToMacAsync(std::move(files));
         return;
     }
-    std::string cmd = clipboardSync.captureForMac(clip);
-    if (!cmd.empty() && !transmit(cmd.data(), int(cmd.size())))
+    if (busy || hasDrop)
+        return;
+    std::string cmd = clipboardSync.captureForMac(clip, &busy);
+    if (!busy && !cmd.empty() && !transmit(cmd.data(), int(cmd.size())))
         PostMessage(window, endMessage, 0, 0);
 }
 static constexpr UINT requestFullscreen = WM_APP + 0x471;
@@ -258,7 +267,10 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
             if (!embeddedCursor && pointerStyle.poll(hwnd)) updatePointer(hwnd);
-            if (!probe) clipboardSync.applyIncoming(clipWindow ? clipWindow : hwnd);
+            if (!probe) {
+                clipboardSync.applyIncoming(clipWindow ? clipWindow : hwnd);
+                syncClipboardToMac(hwnd);
+            }
             if (ms(tick) >= 1000)
                 report();
             if (seconds && ms(start) >= seconds * 1000.)

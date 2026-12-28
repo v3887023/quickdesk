@@ -327,7 +327,7 @@ class VirtualDisplayGuard {
         }
     }
 
-    static bool applyVirtualOnlyTopology(DISPLAYCONFIG_PATH_INFO vddPath, UINT reqW, UINT reqH) {
+    bool applyVirtualOnlyTopology(DISPLAYCONFIG_PATH_INFO vddPath, UINT reqW, UINT reqH) {
         UINT w1 = (reqW >= 640 && reqW <= 7680) ? reqW : 1920;
         UINT h1 = (reqH >= 480 && reqH <= 4320) ? reqH : 1080;
 
@@ -338,11 +338,18 @@ class VirtualDisplayGuard {
         p.sourceInfo.statusFlags = 0;
         p.targetInfo.statusFlags = 0;
 
-        LONG rc1 = SetDisplayConfig(1, &p, 0, nullptr,
-                                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
-        if (rc1 == ERROR_SUCCESS) {
-            fprintf(stderr, "VirtualDisplayGuard CCD switched (USE_SUPPLIED no-mode)\n");
-            return true;
+        LONG rc1 = ERROR_SUCCESS;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            rc1 = SetDisplayConfig(1, &p, 0, nullptr,
+                                   SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+            if (rc1 == ERROR_SUCCESS) {
+                fprintf(stderr, "VirtualDisplayGuard CCD switched (USE_SUPPLIED no-mode)\n");
+                return true;
+            }
+            if (rc1 != ERROR_ACCESS_DENIED)
+                break;
+            Sleep(200);
+            syncDesktop();
         }
         fprintf(stderr, "VirtualDisplayGuard CCD attempt1 (no-mode) rc=%ld\n", rc1);
 
@@ -451,7 +458,13 @@ public:
         Sleep(350);
 
         UINT appliedW = 0, appliedH = 0;
-        applyPrimaryModeAndDpi(reqW, reqH, reqDpiPct, appliedW, appliedH);
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            if (applyPrimaryModeAndDpi(reqW, reqH, reqDpiPct, appliedW, appliedH) &&
+                appliedW > 0 && appliedH > 0) {
+                break;
+            }
+            Sleep(150);
+        }
         active_ = true;
         fprintf(stderr, "VirtualDisplayGuard enabled idx=%d %ux%u@%d%%\n",
                 displayIdx_, appliedW, appliedH, reqDpiPct);

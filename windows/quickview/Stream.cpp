@@ -66,7 +66,7 @@ void connectStream(int port) {
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (connect(sock, (sockaddr *)&addr, sizeof(addr)))
         throw runtime_error("loopback connection failed");
-    int one = 1, timeout = 12000, sendTime = 400;
+    int one = 1, timeout = 12000, sendTime = 5000;
     setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, (char *)&one, sizeof one);
     setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (char *)&sendTime, sizeof sendTime);
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (char *)&timeout, sizeof timeout);

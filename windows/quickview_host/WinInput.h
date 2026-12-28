@@ -22,11 +22,13 @@ class WinInput {
     std::wstring inputDeskName_;
     ULONGLONG lastDeskSyncMs_ = 0;
 
-    void ensureInputDesktop() {
+    void ensureInputDesktop(ULONGLONG minIntervalMs = 120) {
         ULONGLONG now = GetTickCount64();
-        if (now - lastDeskSyncMs_ >= 120) {
+        if (lastDeskSyncMs_ == 0 || now - lastDeskSyncMs_ >= minIntervalMs) {
             lastDeskSyncMs_ = now;
-            syncThreadToInputDesktop(inputDesk_, inputDeskName_);
+            if (syncThreadToInputDesktop(inputDesk_, inputDeskName_)) {
+                fprintf(stderr, "WinInput switched desktop=%ls\n", inputDeskName_.c_str());
+            }
         }
     }
 
@@ -154,13 +156,25 @@ public:
     std::atomic<UINT> privacyNotifyMsg_{0};
 
     WinInput(quickview::ClipboardSync &clip, int ox, int oy, UINT w, UINT h)
-        : originX_(ox), originY_(oy), width_(w), height_(h), clip_(clip) {
-        syncThreadToInputDesktop(inputDesk_, inputDeskName_);
-    }
+        : originX_(ox), originY_(oy), width_(w), height_(h), clip_(clip) {}
 
     ~WinInput() {
         if (inputDesk_)
             CloseDesktop(inputDesk_);
+    }
+
+    void attachInputThread() {
+        syncThreadToInputDesktop(inputDesk_, inputDeskName_);
+        lastDeskSyncMs_ = GetTickCount64();
+        fprintf(stderr, "WinInput desktop=%ls\n", inputDeskName_.c_str());
+    }
+
+    void detachInputThread() {
+        if (inputDesk_) {
+            CloseDesktop(inputDesk_);
+            inputDesk_ = nullptr;
+        }
+        inputDeskName_.clear();
     }
 
     void setClipWindow(HWND hwnd, UINT msg) {
@@ -186,30 +200,30 @@ public:
             return;
         }
         if (sscanf_s(line, "m %d %d", &a, &b) == 2 && a >= 0 && b >= 0 && a < int(width_) && b < int(height_)) {
-            ensureInputDesktop();
+            ensureInputDesktop(120);
             sendMouseMove(a, b);
         } else if (sscanf_s(line, "b %d %d", &a, &b) == 2) {
-            ensureInputDesktop();
+            ensureInputDesktop(40);
             sendButton(a, b != 0);
         } else if (sscanf_s(line, "k %d %d", &a, &b) == 2 || sscanf_s(line, "K %d %d", &a, &b) == 2) {
-            ensureInputDesktop();
+            ensureInputDesktop(40);
             sendKey(a, b != 0);
         } else if (sscanf_s(line, "w %d", &a) == 1) {
-            ensureInputDesktop();
+            ensureInputDesktop(40);
             INPUT inp{};
             inp.type = INPUT_MOUSE;
             inp.mi.dwFlags = MOUSEEVENTF_WHEEL;
             inp.mi.mouseData = DWORD(std::clamp(a, -32, 32) * (WHEEL_DELTA / 3));
             SendInput(1, &inp, sizeof(inp));
         } else if (sscanf_s(line, "h %d", &a) == 1) {
-            ensureInputDesktop();
+            ensureInputDesktop(40);
             INPUT inp{};
             inp.type = INPUT_MOUSE;
             inp.mi.dwFlags = MOUSEEVENTF_HWHEEL;
             inp.mi.mouseData = DWORD(-std::clamp(a, -32, 32) * (WHEEL_DELTA / 3));
             SendInput(1, &inp, sizeof(inp));
         } else if (line[0] == 't' && line[1] == ' ') {
-            ensureInputDesktop();
+            ensureInputDesktop(40);
             injectText(line + 2);
         } else if (line[0] == 'C' && line[1] == ' ') {
             auto utf8 = decodeBase64(line + 2);
