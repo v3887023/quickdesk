@@ -181,8 +181,11 @@ class DxgiCapture {
         qvc1[6] = BYTE(hx);
         qvc1[7] = BYTE(hy);
         BYTE *dst = qvc1.data() + 8;
+        std::vector<uint8_t> xorMask(size_t(w2) * h2, 0);
+        bool hasXor = false;
 
-        auto samplePixel = [&](int x, int y, BYTE &b, BYTE &g, BYTE &r, BYTE &a) {
+        auto samplePixel = [&](int x, int y, BYTE &b, BYTE &g, BYTE &r, BYTE &a, bool &isXor) {
+            isXor = false;
             int sx = std::clamp(x * sw / w2, 0, sw - 1);
             int sy = std::clamp(y * sh / h2, 0, sh - 1);
             if (info.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME) {
@@ -195,15 +198,23 @@ class DxgiCapture {
                 } else if (andBit == 0 && xorBit == 1) {
                     b = g = r = a = 255;
                 } else {
-                    // Inverted pixel (XOR on white): render as dark-outlined white for visibility.
-                    b = g = r = 0; a = 255;
+                    // Inverted pixel (XOR, e.g. IDC_IBEAM): render crisp white with a thin dark outline.
+                    b = g = r = a = 255;
+                    isXor = true;
+                }
+            } else if (info.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR) {
+                const BYTE *p = src + size_t(sy) * info.Pitch + size_t(sx) * 4;
+                if (p[3] == 0x00) {
+                    b = p[0]; g = p[1]; r = p[2]; a = 255;
+                } else if (p[0] == 0 && p[1] == 0 && p[2] == 0) {
+                    b = g = r = a = 0;
+                } else {
+                    b = g = r = a = 255;
+                    isXor = true;
                 }
             } else {
                 const BYTE *p = src + size_t(sy) * info.Pitch + size_t(sx) * 4;
                 b = p[0]; g = p[1]; r = p[2]; a = p[3];
-                if (info.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR) {
-                    a = 255;
-                }
                 if (a && a < 255) {
                     b = BYTE((b * a + 127) / 255);
                     g = BYTE((g * a + 127) / 255);
@@ -216,10 +227,43 @@ class DxgiCapture {
         for (int y = 0; y < h2; ++y) {
             for (int x = 0; x < w2; ++x) {
                 BYTE b = 0, g = 0, r = 0, a = 0;
-                samplePixel(x, y, b, g, r, a);
-                BYTE *o = dst + (size_t(y) * w2 + x) * 4;
+                bool isXor = false;
+                samplePixel(x, y, b, g, r, a, isXor);
+                size_t idx = size_t(y) * w2 + x;
+                BYTE *o = dst + idx * 4;
                 o[0] = b; o[1] = g; o[2] = r; o[3] = a;
+                if (isXor) {
+                    xorMask[idx] = 1;
+                    hasXor = true;
+                }
                 if (a) anyAlpha = true;
+            }
+        }
+        if (hasXor) {
+            for (int y = 0; y < h2; ++y) {
+                for (int x = 0; x < w2; ++x) {
+                    size_t idx = size_t(y) * w2 + x;
+                    BYTE *o = dst + idx * 4;
+                    if (o[3] != 0)
+                        continue;
+                    bool nearXor = false;
+                    for (int dy = -1; dy <= 1 && !nearXor; ++dy) {
+                        int ny = y + dy;
+                        if (ny < 0 || ny >= h2) continue;
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            int nx = x + dx;
+                            if (nx < 0 || nx >= w2) continue;
+                            if (xorMask[size_t(ny) * w2 + nx]) {
+                                nearXor = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (nearXor) {
+                        o[0] = 24; o[1] = 24; o[2] = 24; o[3] = 255;
+                        anyAlpha = true;
+                    }
+                }
             }
         }
         return anyAlpha ? qvc1 : std::vector<BYTE>{};
