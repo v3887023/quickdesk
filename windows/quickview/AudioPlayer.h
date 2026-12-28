@@ -5,13 +5,16 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 namespace quickview {
 
 class AudioPlayer {
     std::mutex lock_;
+    std::vector<float> scratch_;
     Microsoft::WRL::ComPtr<IMMDeviceEnumerator> enumerator_;
     Microsoft::WRL::ComPtr<IMMDevice> device_;
     Microsoft::WRL::ComPtr<IAudioClient> client_;
@@ -84,8 +87,9 @@ public:
     void setMuted(bool m) { muted_.store(m, std::memory_order_relaxed); }
     bool isMuted() const { return muted_.load(std::memory_order_relaxed); }
 
-    void push(const BYTE *pcm, size_t bytes) {
-        if (muted_.load(std::memory_order_relaxed) || !pcm || bytes < 8 || (bytes % 8) != 0)
+    void push(const BYTE *pcm, size_t bytes, bool isInt16 = false) {
+        size_t step = isInt16 ? 4 : 8;
+        if (muted_.load(std::memory_order_relaxed) || !pcm || bytes < step || (bytes % step) != 0)
             return;
         std::lock_guard<std::mutex> guard(lock_);
         if (!ensureInit())
@@ -98,7 +102,7 @@ public:
         // Keep latency tight by dropping audio if buffer already holds >80ms.
         if (padding > 3840)
             return;
-        UINT32 frames = UINT32(bytes / 8);
+        UINT32 frames = UINT32(bytes / step);
         UINT32 avail = bufferFrames_ > padding ? (bufferFrames_ - padding) : 0;
         UINT32 writeFrames = std::min(frames, avail);
         if (!writeFrames)
@@ -106,7 +110,16 @@ public:
         BYTE *dst = nullptr;
         if (FAILED(render_->GetBuffer(writeFrames, &dst)) || !dst)
             return;
-        std::memcpy(dst, pcm, size_t(writeFrames) * 8);
+        if (isInt16) {
+            const auto *src = reinterpret_cast<const int16_t *>(pcm);
+            size_t samples = size_t(writeFrames) * 2;
+            scratch_.resize(samples);
+            for (size_t i = 0; i < samples; ++i)
+                scratch_[i] = float(src[i]) * (1.0f / 32768.0f);
+            std::memcpy(dst, scratch_.data(), samples * sizeof(float));
+        } else {
+            std::memcpy(dst, pcm, size_t(writeFrames) * 8);
+        }
         render_->ReleaseBuffer(writeFrames, 0);
         if (!started_) {
             if (SUCCEEDED(client_->Start()))

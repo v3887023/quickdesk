@@ -405,7 +405,7 @@ async fn handle_incoming_relay(
         })
         .await?;
 
-    handle_peer_stream_direct(span, stream, shared, cancel, callbacks).await
+    handle_peer_stream_direct(span, stream, shared, cancel, callbacks, false).await
 }
 
 pub async fn handle_peer_tcp_direct(
@@ -415,7 +415,7 @@ pub async fn handle_peer_tcp_direct(
     cancel: CancellationToken,
     callbacks: &HostCallbacks,
 ) -> Result<()> {
-    handle_peer_stream_direct(span, FramedPeerStream::new(tcp), shared, cancel, callbacks).await
+    handle_peer_stream_direct(span, FramedPeerStream::new(tcp), shared, cancel, callbacks, true).await
 }
 
 async fn handle_peer_stream_direct(
@@ -424,6 +424,7 @@ async fn handle_peer_stream_direct(
     shared: Arc<Mutex<HostRuntimeState>>,
     cancel: CancellationToken,
     callbacks: &HostCallbacks,
+    is_lan_direct: bool,
 ) -> Result<()> {
     let HostCallbacks {
         on_log,
@@ -637,6 +638,7 @@ async fn handle_peer_stream_direct(
                 &hostname,
                 client_label,
                 pf.port,
+                is_lan_direct,
                 callbacks,
                 span,
                 cancel.clone(),

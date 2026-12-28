@@ -33,7 +33,7 @@ mod macos_agent {
     }
 
     fn default_bitrate() -> i32 {
-        24000
+        0
     }
 
     #[derive(Debug, Serialize)]
@@ -109,7 +109,7 @@ mod macos_agent {
         if path.is_file() {
             let text = std::fs::read_to_string(path)?;
             if let Ok(mut cfg) = serde_json::from_str::<HostConfigFile>(&text) {
-                if cfg.bitrate_kbps <= 0 {
+                if cfg.bitrate_kbps < 0 {
                     cfg.bitrate_kbps = default_bitrate();
                 }
                 return Ok(cfg);
@@ -400,10 +400,14 @@ mod macos_agent {
                         restart_relay_loop(&state);
                     }
                     AgentCommand::SetBitrate { bitrate_kbps } => {
-                        let clamped = bitrate_kbps.clamp(1000, 40000);
-                        set_mac_default_bitrate_kbps(clamped);
+                        let normalized = if bitrate_kbps <= 0 {
+                            0
+                        } else {
+                            bitrate_kbps.clamp(1000, 40000)
+                        };
+                        set_mac_default_bitrate_kbps(normalized);
                         let mut g = state.lock().unwrap();
-                        g.cfg.bitrate_kbps = clamped;
+                        g.cfg.bitrate_kbps = normalized;
                         let _ = save_config(&g.config_path, &g.cfg);
                         g.emit_state();
                     }

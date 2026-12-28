@@ -17,10 +17,12 @@ use tokio_util::sync::CancellationToken;
 
 const FLAG_SHOWS_CURSOR: i32 = 1 << 30;
 const FLAG_DISABLE_AUDIO: i32 = 1 << 29;
-static DEFAULT_BITRATE_KBPS: AtomicI32 = AtomicI32::new(24000);
+// 0 = Auto (LAN direct 28 Mbps / Relay 7 Mbps); >0 = explicit user override in kbps.
+static DEFAULT_BITRATE_KBPS: AtomicI32 = AtomicI32::new(0);
 
 pub fn set_default_bitrate_kbps(kbps: i32) {
-    DEFAULT_BITRATE_KBPS.store(kbps.clamp(1000, 40000), Ordering::Relaxed);
+    let val = if kbps <= 0 { 0 } else { kbps.clamp(1000, 40000) };
+    DEFAULT_BITRATE_KBPS.store(val, Ordering::Relaxed);
 }
 
 pub fn default_bitrate_kbps() -> i32 {
@@ -103,6 +105,7 @@ pub async fn handle_session(
     hostname: &str,
     client_label: String,
     requested_bitrate_kbps: i32,
+    is_lan_direct: bool,
     callbacks: &HostCallbacks,
     span: &Span,
     cancel: CancellationToken,
@@ -117,10 +120,15 @@ pub async fn handle_session(
     let shows_cursor = (requested_bitrate_kbps & FLAG_SHOWS_CURSOR) != 0;
     let disable_audio = (requested_bitrate_kbps & FLAG_DISABLE_AUDIO) != 0;
     let raw_kbps = requested_bitrate_kbps & 0x1FFF_FFFF;
-    let bitrate = if raw_kbps > 0 {
-        raw_kbps.clamp(1000, 40000)
+    let configured = default_bitrate_kbps();
+    let (bitrate, mode_desc) = if raw_kbps > 0 {
+        (raw_kbps.clamp(1000, 40000), "指定")
+    } else if configured > 0 {
+        (configured.clamp(1000, 40000), "手动")
+    } else if is_lan_direct {
+        (28000, "自动·直连")
     } else {
-        default_bitrate_kbps()
+        (7000, "自动·中继")
     };
 
     let mut args = vec![
@@ -193,9 +201,12 @@ pub async fn handle_session(
     local_tcp.write_all(token.as_bytes()).await?;
 
     send_peer_info(&mut stream, hostname).await?;
+    let channel_desc = if is_lan_direct { "局域网直连" } else { "公网中继" };
     (callbacks.on_log)(format!(
-        "已接入「{}」→ Mac 桌面 ({} Mbps)",
+        "已接入「{}」→ Mac 桌面 ({} · {} {} Mbps)",
         client_label,
+        channel_desc,
+        mode_desc,
         bitrate / 1000
     ));
 

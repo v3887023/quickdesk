@@ -52,12 +52,13 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
     private var agentPairCode: String?
     private var agentServer: (id: String, relay: String, key: String) = ("", "", "")
     private var agentTrusted: [(name: String, publicKey: String)] = []
-    private var agentBitrateKbps: Int = 18000
+    private var agentBitrateKbps: Int = 0
 
     private let bitrateChoices: [(title: String, kbps: Int)] = [
+        ("自动（直连原画 / 中继省流）", 0),
         ("流畅 · 4 Mbps", 4000),
-        ("高清 · 10 Mbps", 10000),
-        ("超清 · 18 Mbps", 18000),
+        ("高清 · 8 Mbps", 8000),
+        ("超清 · 16 Mbps", 16000),
         ("原画 · 28 Mbps", 28000),
     ]
 
@@ -98,7 +99,7 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
         for item in bitrateChoices {
             bitratePopup.addItem(withTitle: item.title)
         }
-        bitratePopup.selectItem(at: 2)
+        bitratePopup.selectItem(at: 0)
         bitratePopup.target = self
         bitratePopup.action = #selector(changeBitrate)
         bitratePopup.isEnabled = false

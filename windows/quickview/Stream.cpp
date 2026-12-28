@@ -117,7 +117,7 @@ void stream() {
                 if (!receive(data.data(), int(alen)))
                     throw runtime_error("missing audio payload");
                 if (!probe)
-                    audioPlayer.push(data.data(), alen);
+                    audioPlayer.push(data.data(), alen, seq == 1);
                 continue;
             }
             if (n & 0x40000000u) {
