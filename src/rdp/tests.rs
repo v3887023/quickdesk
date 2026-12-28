@@ -219,7 +219,7 @@ fn quickview_requires_a_supported_build_and_private_mac_lan() {
     d.os = "macos".into();
     d.peer_id = "192.168.1.20".into();
     d.remote_port = 22;
-    assert!(normalize(&mut d).is_err());
+    assert_eq!(normalize(&mut d).is_ok(), crate::edition::QUICKVIEW);
     d.auth_mode = "lan".into();
     d.rdp_username = "unused".into();
     assert_eq!(normalize(&mut d).is_ok(), crate::edition::QUICKVIEW);

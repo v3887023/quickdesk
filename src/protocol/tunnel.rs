@@ -5,10 +5,10 @@ use futures_util::{SinkExt, StreamExt};
 use prost::Message as ProstMessage;
 use std::{collections::HashMap, future::Future};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{sleep, timeout};
-use tokio_util::codec::Framed;
+use tokio_util::codec::{Framed, FramedRead, FramedWrite};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -19,7 +19,7 @@ use crate::protocol::crypto::{
     create_symmetric_key_msg, ed25519_pubkey_from_secret, hash_password, kx_version_for,
     sign_ed25519_detached, verify_ed25519_signed, Encrypt, KxTranscript,
 };
-use crate::protocol::host::{PAIR_SPECIAL_HOST, SHARE_HOST};
+use crate::protocol::host::{MAC_HOST, PAIR_SPECIAL_HOST, SHARE_HOST};
 use crate::protocol::proto::*;
 
 pub const RENDEZVOUS_PORT: u16 = 21116;
@@ -98,6 +98,66 @@ impl FramedPeerStream {
             buffered.extend_from_slice(&parts.read_buf);
         }
         (parts.io, buffered)
+    }
+
+    pub fn into_encrypted_parts(self) -> Result<(TcpStream, Encrypt, Vec<u8>)> {
+        let enc = self
+            .encrypt
+            .ok_or_else(|| anyhow!("Encrypted peer session is missing cipher state"))?;
+        let parts = self.framed.into_parts();
+        let mut buffered = Vec::new();
+        if !parts.read_buf.is_empty() {
+            buffered.extend_from_slice(&parts.read_buf);
+        }
+        Ok((parts.io, enc, buffered))
+    }
+}
+
+pub async fn bridge_encrypted_tcp(
+    peer: FramedPeerStream,
+    local: TcpStream,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let _ = local.set_nodelay(true);
+    let (peer_tcp, enc, leftover) = peer.into_encrypted_parts()?;
+    let (peer_r, peer_w) = peer_tcp.into_split();
+    let mut framed_r = FramedRead::new(peer_r, BytesCodec::new());
+    if !leftover.is_empty() {
+        framed_r.read_buffer_mut().extend_from_slice(&leftover);
+    }
+    let mut framed_w = FramedWrite::new(peer_w, BytesCodec::new());
+    let mut enc_r = enc.clone();
+    let mut enc_w = enc;
+    let (mut local_r, mut local_w) = local.into_split();
+
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(()),
+            item = framed_r.next() => {
+                match item {
+                    Some(Ok(mut frame)) => {
+                        enc_r.dec(&mut frame)?;
+                        if !frame.is_empty() {
+                            local_w.write_all(&frame).await?;
+                        }
+                    }
+                    Some(Err(e)) => return Err(anyhow::Error::new(e).context("加密通道读取失败")),
+                    None => return Ok(()),
+                }
+            }
+            read_res = local_r.read(&mut buf) => {
+                match read_res {
+                    Ok(0) => return Ok(()),
+                    Ok(n) => {
+                        let ct = enc_w.enc(&buf[..n]);
+                        framed_w.send(Bytes::from(ct)).await?;
+                    }
+                    Err(e) => return Err(anyhow::Error::new(e).context("本地连接读取失败")),
+                }
+            }
+        }
     }
 }
 
@@ -606,6 +666,27 @@ pub async fn connect_port_forward(
     stream.set_raw();
     let (tcp, leftover) = stream.into_raw_parts();
     Ok((tcp, leftover, mode))
+}
+
+pub async fn login_mac_stream(
+    span: &crate::diagnostics::Span,
+    server: &ServerConfig,
+    my_id: &str,
+    peer_id: &str,
+    auth: &PeerAuth,
+    bitrate_kbps: i32,
+    force_relay: bool,
+) -> Result<(FramedPeerStream, &'static str)> {
+    login_forward(
+        span,
+        server,
+        my_id,
+        peer_id,
+        auth,
+        (MAC_HOST, bitrate_kbps),
+        force_relay,
+    )
+    .await
 }
 
 pub(crate) async fn login_shared_desktop(

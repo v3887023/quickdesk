@@ -1,8 +1,9 @@
 //! Windows Dev 的局域网 Mac 入口。连接独立授权的 QuickDesk Host 和原生查看器。
 //! 会话拥有两个 SSH 子进程和查看器，停止时仅回收本次连接。
 use crate::{
-    config::DeviceConfig,
+    config::{decode_key_32, AppConfig, DeviceConfig},
     launcher::{ConnPhase, Notify},
+    protocol::tunnel::{bridge_encrypted_tcp, login_mac_stream, PeerAuth},
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::{
@@ -15,6 +16,7 @@ use tokio::{
     process::{Child, Command},
     time::timeout,
 };
+use tokio_util::sync::CancellationToken;
 mod viewer;
 use crate::workspace::SessionViews;
 #[cfg(feature = "dev-instance")]
@@ -111,7 +113,168 @@ async fn supervise(
     }
 }
 
-pub async fn run(d: &DeviceConfig, notify: &Notify, span: &crate::diagnostics::Span) -> Result<()> {
+pub async fn run(
+    cfg: &AppConfig,
+    d: &DeviceConfig,
+    cancel: CancellationToken,
+    notify: &Notify,
+    span: &crate::diagnostics::Span,
+) -> Result<()> {
+    if d.auth_mode == "trusted_key" {
+        return run_relay(cfg, d, cancel, notify, span).await;
+    }
+    run_lan_ssh(d, notify, span).await
+}
+
+async fn run_relay(
+    cfg: &AppConfig,
+    d: &DeviceConfig,
+    cancel: CancellationToken,
+    notify: &Notify,
+    span: &crate::diagnostics::Span,
+) -> Result<()> {
+    ensure!(d.os == "macos", "仅支持 macOS QuickView 设备");
+    let exe = crate::desktop_components::executable(crate::desktop_components::Component::QuickView)?;
+    ensure!(exe.is_file(), "缺少 QuickViewCursor.exe，请构建 Mac 查看器组件");
+
+    let client_sk = decode_key_32(&cfg.client_sk_b64)?;
+    let expected_peer_pk = if d.peer_pk_b64.trim().is_empty() {
+        None
+    } else {
+        Some(decode_key_32(&d.peer_pk_b64)?)
+    };
+    let auth = PeerAuth::TrustedKey {
+        client_sk,
+        client_name: cfg.client_name.clone(),
+        expected_peer_pk,
+    };
+
+    span.mark("relay_mac_connect");
+    let (peer_stream, mode_label) = login_mac_stream(
+        span,
+        &cfg.server,
+        &cfg.my_id,
+        d.peer_id.trim(),
+        &auth,
+        d.remote_port,
+        d.force_relay,
+    )
+    .await?;
+    span.mark("relay_mac_authenticated");
+
+    #[cfg(feature = "dev-instance")]
+    let mut view = if workspace::tauri_active() {
+        Some(SessionViews::open_mac(&d.id, &d.name).await?)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "dev-instance"))]
+    let mut view: Option<SessionViews> = None;
+
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let local_port = listener.local_addr()?.port();
+    let local_token = "QD_MAC_RELAY_V1_________________";
+
+    let mut command = Command::new(exe);
+    command
+        .args([
+            "127.0.0.1",
+            &local_port.to_string(),
+            "--immediate",
+            "--embedded-cursor",
+        ])
+        .env_remove("QUICKDESK_VIEW_PARENT")
+        .env_remove("QUICKDESK_TAB_OWNER")
+        .env_remove("QUICKDESK_QUICKVIEW_EMBEDDED")
+        .env("QUICKVIEW_TOKEN", local_token)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .creation_flags(0x08000000);
+    #[cfg(feature = "dev-instance")]
+    if let Some(tab) = &view {
+        command
+            .env("QUICKDESK_VIEW_PARENT", tab.primary_panel()?.to_string())
+            .env("QUICKDESK_TAB_OWNER", tab.owner.to_string())
+            .env("QUICKDESK_QUICKVIEW_EMBEDDED", "1")
+            .stdout(Stdio::piped());
+    }
+    let mut viewer = command.spawn()?;
+
+    let (mut viewer_tcp, _) = timeout(Duration::from_secs(10), listener.accept())
+        .await
+        .context("等待本地 Mac 查看器连接超时")??;
+    let _ = viewer_tcp.set_nodelay(true);
+    let mut got_token = [0u8; 32];
+    timeout(Duration::from_secs(5), viewer_tcp.read_exact(&mut got_token))
+        .await
+        .context("读取本地查看器握手超时")??;
+    ensure!(&got_token == local_token.as_bytes(), "本地查看器令牌校验失败");
+    drop(listener);
+
+    let bridge_cancel = cancel.child_token();
+    let bridge_token = bridge_cancel.clone();
+    let mut bridge_task = tokio::spawn(async move {
+        bridge_encrypted_tcp(peer_stream, viewer_tcp, bridge_token).await
+    });
+
+    if let Some(tab) = &mut view {
+        if !viewer::attach(&mut viewer, tab).await? {
+            bridge_cancel.cancel();
+            return Ok(());
+        }
+    } else {
+        viewer::wait_viewer(&mut viewer).await?;
+    }
+
+    span.mark("viewer_ready");
+    notify(
+        d.id.clone(),
+        format!("Mac 已连接 ({mode_label})"),
+        ConnPhase::Connected,
+        Some(mode_label.into()),
+    );
+
+    let closed = async {
+        match &mut view {
+            Some(tab) => tab.wait_closed().await,
+            None => std::future::pending().await,
+        }
+    };
+
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            bridge_cancel.cancel();
+            let _ = viewer.kill().await;
+            return Ok(());
+        }
+        closed = closed => {
+            span.mark("view_closed");
+            bridge_cancel.cancel();
+            let _ = viewer.kill().await;
+            return closed;
+        }
+        res = &mut bridge_task => {
+            bridge_cancel.cancel();
+            let _ = viewer.kill().await;
+            if let Ok(Err(e)) = res {
+                return Err(e);
+            }
+            return Ok(());
+        }
+        status = viewer.wait() => {
+            bridge_cancel.cancel();
+            let st = status?;
+            span.event("viewer_exit", &[("code", st.code().unwrap_or(-1) as i64)]);
+            ensure!(st.success(), "Mac 查看器已退出");
+            return Ok(());
+        }
+    }
+}
+
+async fn run_lan_ssh(d: &DeviceConfig, notify: &Notify, span: &crate::diagnostics::Span) -> Result<()> {
     let ip = d.peer_id.parse::<Ipv4Addr>()?;
     ensure!(
         ip.is_private() && d.os == "macos" && d.auth_mode == "lan" && d.remote_port == 22,

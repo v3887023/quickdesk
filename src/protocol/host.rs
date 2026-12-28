@@ -20,6 +20,7 @@ use crate::protocol::proto::*;
 use crate::protocol::tunnel::{ensure_port, FramedPeerStream, RELAY_PORT, RENDEZVOUS_PORT};
 
 pub const SHARE_HOST: &str = "__qd_share_v1__";
+pub const MAC_HOST: &str = "__qd_mac_v1__";
 pub const PAIR_SPECIAL_HOST: &str = "__qd_pair__";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -596,6 +597,21 @@ async fn handle_incoming_relay(
             result = crate::sharing::host(stream, client_label, callbacks, span, &login.hwid) => result,
         };
     }
+    #[cfg(target_os = "macos")]
+    if pf.host == MAC_HOST {
+        return tokio::select! {
+            _ = cancel.cancelled() => Ok(()),
+            result = crate::mac_host::handle_session(
+                stream,
+                &hostname,
+                client_label,
+                pf.port,
+                callbacks,
+                span,
+                cancel.clone(),
+            ) => result,
+        };
+    }
     let target_host = if pf.host.trim().is_empty() || pf.host == "localhost" {
         "127.0.0.1"
     } else {
@@ -684,7 +700,7 @@ async fn handle_incoming_relay(
     Ok(())
 }
 
-async fn send_login_error(stream: &mut FramedPeerStream, msg: &str) -> Result<()> {
+pub(crate) async fn send_login_error(stream: &mut FramedPeerStream, msg: &str) -> Result<()> {
     stream
         .send_proto(&Message {
             union: Some(message::Union::LoginResponse(LoginResponse {
@@ -694,7 +710,7 @@ async fn send_login_error(stream: &mut FramedPeerStream, msg: &str) -> Result<()
         .await
 }
 
-async fn send_peer_info(stream: &mut FramedPeerStream, hostname: &str) -> Result<()> {
+pub(crate) async fn send_peer_info(stream: &mut FramedPeerStream, hostname: &str) -> Result<()> {
     let platform = if cfg!(target_os = "macos") {
         "macOS"
     } else if cfg!(target_os = "linux") {

@@ -90,7 +90,7 @@ impl Session {
             ensure!(once.is_none(), "Mac 直连不接受 RDP 登录信息");
             #[cfg(feature = "dev-instance")]
             ensure!(!crate::preview::active(), "预览包不支持 Mac 直连");
-            return crate::quickview::run(d, notify, span).await;
+            return crate::quickview::run(cfg, d, self.active.cancel.clone(), notify, span).await;
         }
         let login = Login::resolve(d, once)?;
         let client = login.client;

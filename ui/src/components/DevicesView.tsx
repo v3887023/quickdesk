@@ -394,7 +394,7 @@ export function DevicesView({
             <span className="pill pill-indigo">
               <span className="pill-dot" />
               {lan && connMode?.includes("mstsc") ? "LAN · 客户端已启动" :
-                dev.mode === "quickview" ? "已连接 · LAN" :
+                dev.mode === "quickview" && lan ? "已连接 · LAN" :
                 connMode ? `已连接 · ${connMode}` : "已连接"}
             </span>
           ) : isConnecting ? (

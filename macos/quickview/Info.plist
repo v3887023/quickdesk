@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>com.quickdesk.dev.machost</string>
+    <key>CFBundleName</key><string>QuickDesk Host</string>
+    <key>CFBundleDisplayName</key><string>QuickDesk Host</string>
+    <key>CFBundleExecutable</key><string>QuickDeskHost</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSScreenCaptureUsageDescription</key><string>将当前主屏幕共享给通过 SSH 连接的 QuickDesk 客户端。</string>
+    <key>NSAudioCaptureUsageDescription</key><string>将已启用的远端麦克风音频提供为临时输入设备。</string>
+</dict></plist>

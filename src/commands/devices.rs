@@ -211,17 +211,21 @@ pub async fn pair_device(
     {
         let mut g = backend.config.lock().unwrap();
         let local_port = next_free_local_port(&g.devices);
-        let (os, remote_port) = match mode.as_str() {
-            "vnc" => ("macos".to_string(), 5900),
-            "ssh" => ("linux".to_string(), 22),
-            _ => {
-                let os_guess = if ps.platform.to_lowercase().contains("mac") {
-                    "macos"
-                } else {
-                    "windows"
-                };
-                (os_guess.to_string(), 3389)
-            }
+        let is_mac = ps.platform.to_lowercase().contains("mac");
+        let final_mode = if is_mac && mode == "rdp" {
+            "quickview".to_string()
+        } else {
+            mode
+        };
+        let (os, remote_host, remote_port) = match final_mode.as_str() {
+            "vnc" => ("macos".to_string(), "127.0.0.1".to_string(), 5900),
+            "ssh" => ("linux".to_string(), "127.0.0.1".to_string(), 22),
+            "quickview" => (
+                "macos".to_string(),
+                crate::protocol::host::MAC_HOST.to_string(),
+                0,
+            ),
+            _ => ("windows".to_string(), "127.0.0.1".to_string(), 3389),
         };
         let grp_name = group.trim().to_string();
         if !grp_name.is_empty() && !g.groups.iter().any(|grp| grp == &grp_name) {
@@ -231,12 +235,12 @@ pub async fn pair_device(
             id: format!("dev_{}", rand::random::<u32>()),
             name: name.clone(),
             os,
-            mode,
+            mode: final_mode,
             peer_id: ps.peer_id.clone(),
             auth_mode: "trusted_key".to_string(),
             peer_pk_b64: ps.peer_pk_b64,
             password: String::new(),
-            remote_host: "127.0.0.1".to_string(),
+            remote_host,
             remote_port,
             local_port,
             force_relay,

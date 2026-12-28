@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[[bin]]
+name = "quickdesk-mac-agent"
+path = "src/bin/quickdesk-mac-agent.rs"
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"

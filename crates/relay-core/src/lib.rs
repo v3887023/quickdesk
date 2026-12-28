@@ -3,6 +3,14 @@
 #[path = "../../../src/diagnostics.rs"]
 mod diagnostics;
 pub mod invitation;
+#[cfg(target_os = "macos")]
+pub(crate) mod mac_host;
+pub fn set_mac_default_bitrate_kbps(kbps: i32) {
+    #[cfg(target_os = "macos")]
+    mac_host::set_default_bitrate_kbps(kbps);
+    #[cfg(not(target_os = "macos"))]
+    let _ = kbps;
+}
 #[allow(dead_code)]
 #[path = "../../../src/protocol/mod.rs"]
 mod protocol;
@@ -31,6 +39,13 @@ mod config {
     }
 }
 
+pub use config::{ServerConfig, TrustedClient};
+pub use protocol::crypto::{ed25519_pubkey_from_secret, generate_ed25519_keypair};
+pub use protocol::host::{
+    make_host_runtime_state, HostCallbacks, HostRuntimeState, HostSessionInfo,
+};
+pub use protocol::registration::maintain as maintain_host_agent;
+
 #[cfg(windows)]
 mod sharing {
     use anyhow::{bail, Result};
@@ -55,14 +70,9 @@ mod sharing {
     }
 }
 
-pub use config::ServerConfig;
-
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use config::TrustedClient;
 use protocol::{
-    crypto::generate_ed25519_keypair,
-    host::{make_host_runtime_state, HostCallbacks},
     tunnel::{start_local_forwarder, ForwardEvent, PeerAuth},
 };
 use serde::{Deserialize, Serialize};

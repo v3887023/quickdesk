@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>com.quickdesk.app.macos</string>
+    <key>CFBundleName</key><string>QuickDesk</string>
+    <key>CFBundleDisplayName</key><string>QuickDesk</string>
+    <key>CFBundleExecutable</key><string>QuickDesk</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.2.5</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSScreenCaptureUsageDescription</key><string>允许已授权的 QuickDesk 客户端控制这台 Mac。</string>
+    <key>NSAudioCaptureUsageDescription</key><string>按本次会话设置共享系统声音或提供远端麦克风输入。</string>
+    <key>NSMicrophoneUsageDescription</key><string>将麦克风声音传给本次连接的 Mac。</string>
+</dict></plist>
