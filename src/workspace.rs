@@ -111,6 +111,9 @@ pub struct QuickViewStats {
     pub rx_bps: u64,
     pub gaps: u32,
     pub path: String,
+    pub clip_state: String,
+    pub clip_received: u64,
+    pub clip_total: u64,
 }
 
 enum Request {

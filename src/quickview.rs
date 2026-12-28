@@ -216,7 +216,7 @@ async fn run_relay(
     #[cfg(not(feature = "tauri-workspace"))]
     let mut view: Option<SessionViews> = None;
 
-    const MAX_RECONNECTS: usize = 3;
+    const MAX_RECONNECTS: usize = 6;
     let mut attempt: usize = 0;
 
     loop {
@@ -259,9 +259,15 @@ async fn run_relay(
                     ConnPhase::Connecting,
                     None,
                 );
+                let wait_ms = match attempt {
+                    1 => 500,
+                    2 => 700,
+                    3 | 4 => 1000,
+                    _ => 1500,
+                };
                 tokio::select! {
                     _ = cancel.cancelled() => return Ok(()),
-                    _ = tokio::time::sleep(Duration::from_millis(if attempt <= 1 { 800 } else { 1500 })) => {}
+                    _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
                 }
                 continue;
             }
@@ -399,6 +405,18 @@ async fn run_relay(
                                             stats_gaps.fetch_add(gaps as u64, std::sync::atomic::Ordering::Relaxed);
                                             stats_dims.store(((w as u64) << 32) | (h as u64), std::sync::atomic::Ordering::Relaxed);
                                         }
+                                    } else if let Some(rest) = line.trim().strip_prefix("QUICKVIEW_CLIP ") {
+                                        let mut parts = rest.split_whitespace();
+                                        if let (Some(st), Some(rec), Some(tot)) = (
+                                            parts.next(),
+                                            parts.next().and_then(|s| s.parse::<u64>().ok()),
+                                            parts.next().and_then(|s| s.parse::<u64>().ok()),
+                                        ) {
+                                            cur.clip_state = if st == "idle" { String::new() } else { st.to_string() };
+                                            cur.clip_received = rec;
+                                            cur.clip_total = tot;
+                                            workspace::update_stats_for_key(&stats_tab_key, cur.clone());
+                                        }
                                     }
                                     line.clear();
                                 }
@@ -501,9 +519,15 @@ async fn run_relay(
             ConnPhase::Connecting,
             None,
         );
+        let wait_ms = match attempt {
+            1 => 500,
+            2 => 700,
+            3 | 4 => 1000,
+            _ => 1500,
+        };
         tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
-            _ = tokio::time::sleep(Duration::from_millis(if attempt <= 1 { 800 } else { 1500 })) => {}
+            _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
         }
     }
 }

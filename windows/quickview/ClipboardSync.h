@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <ole2.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <share.h>
@@ -26,12 +27,124 @@ class ClipboardSync {
     uint64_t inExpectedSize_ = 0;
     uint64_t inReceivedSize_ = 0;
     uint64_t inBatchTotalSize_ = 0;
+    uint64_t inBatchExpectedBytes_ = 0;
+    uint64_t inBatchReceivedBytes_ = 0;
+    bool inReceiving_ = false;
+    ULONGLONG lastFilesAppliedTick_ = 0;
     std::wstring inBatchDir_;
     std::wstring inCurrentPath_;
     std::vector<std::wstring> inFilePaths_;
     FILE *inFile_ = nullptr;
     DWORD lastAppliedSeq_ = 0;
     DWORD lastSentSeq_ = 0;
+
+    static void extractHdrop(HDROP drop, std::vector<std::wstring> &out) {
+        if (!drop)
+            return;
+        UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+        for (UINT i = 0; i < count; ++i) {
+            UINT len = DragQueryFileW(drop, i, nullptr, 0);
+            if (!len)
+                continue;
+            std::wstring path(size_t(len), L'\0');
+            if (DragQueryFileW(drop, i, path.data(), len + 1))
+                out.push_back(std::move(path));
+        }
+    }
+
+    static void tryOleGetClipboardHdrop(std::vector<std::wstring> &out) {
+        using OleGetClipboardFn = HRESULT(WINAPI *)(LPDATAOBJECT *);
+        HMODULE ole = GetModuleHandleW(L"ole32.dll");
+        if (!ole)
+            ole = LoadLibraryW(L"ole32.dll");
+        auto pOleGetClipboard = ole
+            ? reinterpret_cast<OleGetClipboardFn>(GetProcAddress(ole, "OleGetClipboard"))
+            : nullptr;
+        if (!pOleGetClipboard)
+            return;
+        IDataObject *obj = nullptr;
+        if (FAILED(pOleGetClipboard(&obj)) || !obj)
+            return;
+        FORMATETC fmt{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        STGMEDIUM stg{};
+        if (SUCCEEDED(obj->GetData(&fmt, &stg))) {
+            if (stg.tymed == TYMED_HGLOBAL && stg.hGlobal) {
+                auto drop = static_cast<HDROP>(GlobalLock(stg.hGlobal));
+                if (drop) {
+                    extractHdrop(drop, out);
+                    GlobalUnlock(stg.hGlobal);
+                }
+            }
+            if (stg.pUnkForRelease)
+                stg.pUnkForRelease->Release();
+            else if (stg.tymed == TYMED_HGLOBAL && stg.hGlobal)
+                GlobalFree(stg.hGlobal);
+        }
+        obj->Release();
+    }
+
+    static bool readHdropPaths(HWND clipHwnd, std::vector<std::wstring> &out, bool &outBusy, DWORD &outErr) {
+        out.clear();
+        outBusy = false;
+        outErr = 0;
+        if (!openClipboardWithRetry(clipHwnd)) {
+            outBusy = true;
+            outErr = GetLastError();
+            return false;
+        }
+        HANDLE h = GetClipboardData(CF_HDROP);
+        if (!h)
+            outErr = GetLastError();
+        else
+            extractHdrop(static_cast<HDROP>(h), out);
+        CloseClipboard();
+        if (!out.empty())
+            return true;
+
+        tryOleGetClipboardHdrop(out);
+        if (!out.empty())
+            return true;
+
+        using WtsQueryUserTokenFn = BOOL(WINAPI *)(ULONG, PHANDLE);
+        using ImpersonateFn = BOOL(WINAPI *)(HANDLE);
+        using RevertFn = BOOL(WINAPI *)();
+        HMODULE wts = GetModuleHandleW(L"wtsapi32.dll");
+        if (!wts)
+            wts = LoadLibraryW(L"wtsapi32.dll");
+        HMODULE adv = GetModuleHandleW(L"advapi32.dll");
+        if (!adv)
+            adv = LoadLibraryW(L"advapi32.dll");
+        auto pWtsQuery = wts
+            ? reinterpret_cast<WtsQueryUserTokenFn>(GetProcAddress(wts, "WTSQueryUserToken"))
+            : nullptr;
+        auto pImpersonate = adv
+            ? reinterpret_cast<ImpersonateFn>(GetProcAddress(adv, "ImpersonateLoggedOnUser"))
+            : nullptr;
+        auto pRevert = adv
+            ? reinterpret_cast<RevertFn>(GetProcAddress(adv, "RevertToSelf"))
+            : nullptr;
+        if (pWtsQuery && pImpersonate && pRevert) {
+            DWORD sid = WTSGetActiveConsoleSessionId();
+            HANDLE userTok = nullptr;
+            if (sid != 0xFFFFFFFF && pWtsQuery(sid, &userTok) && userTok) {
+                if (pImpersonate(userTok)) {
+                    if (openClipboardWithRetry(clipHwnd)) {
+                        HANDLE ih = GetClipboardData(CF_HDROP);
+                        if (!ih)
+                            outErr = GetLastError();
+                        else
+                            extractHdrop(static_cast<HDROP>(ih), out);
+                        CloseClipboard();
+                    }
+                    if (out.empty())
+                        tryOleGetClipboardHdrop(out);
+                    pRevert();
+                }
+                CloseHandle(userTok);
+            }
+        }
+        return true;
+    }
 
     static bool openClipboardWithRetry(HWND hwnd) {
         for (int i = 0; i < 25; ++i) {
@@ -156,6 +269,33 @@ class ClipboardSync {
     }
 
 public:
+    struct ClipProgress {
+        bool receiving = false;
+        uint64_t received = 0;
+        uint64_t total = 0;
+        bool recentlyReady = false;
+    };
+
+    ClipProgress progress() {
+        std::lock_guard<std::mutex> guard(lock_);
+        ClipProgress p{};
+        p.receiving = inReceiving_;
+        p.received = inBatchReceivedBytes_;
+        p.total = inBatchExpectedBytes_;
+        if (!p.receiving && lastFilesAppliedTick_ != 0) {
+            ULONGLONG age = GetTickCount64() - lastFilesAppliedTick_;
+            if (age < 5000)
+                p.recentlyReady = true;
+            else
+                lastFilesAppliedTick_ = 0;
+        }
+        return p;
+    }
+
+    static std::wstring filesKey(const std::vector<std::wstring> &paths) {
+        return buildFilesKey(paths);
+    }
+
     ~ClipboardSync() {
         std::lock_guard<std::mutex> guard(lock_);
         closeInFileLocked();
@@ -234,6 +374,8 @@ public:
             if (inBatchId_ != batchId || inBatchDir_.empty()) {
                 inBatchId_ = batchId;
                 inBatchTotalSize_ = 0;
+                inBatchExpectedBytes_ = 0;
+                inBatchReceivedBytes_ = 0;
                 inFilePaths_.clear();
                 std::wstring root = tempClipRoot();
                 std::error_code ec;
@@ -254,6 +396,8 @@ public:
             if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f)
                 return false;
             inBatchTotalSize_ += fileSize;
+            inBatchExpectedBytes_ += fileSize;
+            inReceiving_ = true;
             inFile_ = f;
             inFileIdx_ = fileIdx;
             inExpectedSize_ = fileSize;
@@ -272,6 +416,7 @@ public:
             if (chunkLen && inReceivedSize_ + chunkLen <= inExpectedSize_) {
                 size_t written = fwrite(payload + 8, 1, chunkLen, inFile_);
                 inReceivedSize_ += written;
+                inBatchReceivedBytes_ += written;
             }
             return false;
         }
@@ -282,6 +427,7 @@ public:
             if (batchId != inBatchId_)
                 return false;
             finishCurrentInFileLocked();
+            inReceiving_ = false;
             if (inFilePaths_.empty())
                 return false;
             incomingUtf8_.clear();
@@ -358,6 +504,7 @@ public:
                 lastSentSeq_ = appliedSeq;
                 lastSyncedFilesKey_ = std::move(key);
                 lastSyncedUtf8_.clear();
+                lastFilesAppliedTick_ = GetTickCount64();
             }
             return;
         }
@@ -417,26 +564,22 @@ public:
         if (!clipHwnd || !IsClipboardFormatAvailable(CF_HDROP))
             return false;
         if (outHasDrop) *outHasDrop = true;
-        if (!openClipboardWithRetry(clipHwnd)) {
+        std::vector<std::wstring> candidates;
+        bool busy = false;
+        DWORD err = 0;
+        readHdropPaths(clipHwnd, candidates, busy, err);
+        if (busy) {
             if (outBusy) *outBusy = true;
             return false;
         }
-        std::vector<std::wstring> candidates;
-        HDROP drop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
-        if (drop) {
-            UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-            for (UINT i = 0; i < count; ++i) {
-                UINT len = DragQueryFileW(drop, i, nullptr, 0);
-                if (!len)
-                    continue;
-                std::wstring path(size_t(len), L'\0');
-                if (DragQueryFileW(drop, i, path.data(), len + 1))
-                    candidates.push_back(std::move(path));
-            }
-        }
-        CloseClipboard();
-        if (candidates.empty())
+        if (candidates.empty()) {
+            if (outSkipReason)
+                *outSkipReason = "empty_hdrop err=" + std::to_string(err);
+            std::lock_guard<std::mutex> guard(lock_);
+            lastSentSeq_ = seq;
+            lastSyncedUtf8_.clear();
             return false;
+        }
 
         namespace fs = std::filesystem;
         std::error_code ec;

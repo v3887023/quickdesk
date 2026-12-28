@@ -89,6 +89,9 @@ struct ClipLoopCtx {
     PrivacyOverlay *privacy = nullptr;
     HANDLE parentProc = nullptr;
     std::atomic<uint32_t> fileBatchSeq{0};
+    std::atomic<bool> inFlightActive{false};
+    std::mutex inFlightLock;
+    std::wstring inFlightKey;
     HWND hwnd = nullptr;
 };
 
@@ -104,6 +107,14 @@ static void sendHostClipboard(HWND hwnd) {
     bool hasDrop = false;
     std::string skipReason;
     if (g_clipCtx.clip->captureFilesForMac(hwnd, files, &busy, &hasDrop, &skipReason)) {
+        std::wstring key = quickview::ClipboardSync::filesKey(files);
+        {
+            std::lock_guard<std::mutex> guard(g_clipCtx.inFlightLock);
+            if (g_clipCtx.inFlightActive.load(std::memory_order_relaxed) && key == g_clipCtx.inFlightKey)
+                return;
+            g_clipCtx.inFlightKey = key;
+            g_clipCtx.inFlightActive.store(true, std::memory_order_relaxed);
+        }
         uint32_t batchId = ++g_clipCtx.fileBatchSeq;
         std::thread([batchId, files = std::move(files)]() {
             uint32_t count = uint32_t(files.size());
@@ -137,20 +148,31 @@ static void sendHostClipboard(HWND hwnd) {
                 std::memcpy(start.data() + 20, &nBE, 2);
                 std::memcpy(start.data() + 22, nameUtf8.data(), nameUtf8.size());
                 if (!sendFramed(0x10000000u, 1, 0, start.data(), start.size())) {
+                    fprintf(stderr, "QuickViewHost clip start send failed batch=%u idx=%u\n", batchId, idx);
                     fclose(f);
+                    if (g_clipCtx.fileBatchSeq.load() == batchId)
+                        g_clipCtx.inFlightActive.store(false, std::memory_order_relaxed);
                     return;
                 }
-                std::vector<BYTE> buf(8 + 65536);
+                static constexpr size_t kChunkBytes = 32768;
+                std::vector<BYTE> buf(8 + kChunkBytes);
                 std::memcpy(buf.data(), &bBE, 4);
                 std::memcpy(buf.data() + 4, &iBE, 4);
+                size_t chunkIdx = 0;
                 while (!g_stopping && g_clipCtx.fileBatchSeq.load() == batchId) {
-                    size_t got = fread(buf.data() + 8, 1, 65536, f);
+                    size_t got = fread(buf.data() + 8, 1, kChunkBytes, f);
                     if (!got) break;
                     if (!sendFramed(0x10000000u, 2, 0, buf.data(), 8 + got)) {
+                        fprintf(stderr, "QuickViewHost clip chunk send failed batch=%u idx=%u bytes=%llu\n",
+                                batchId, idx, static_cast<unsigned long long>(totalBytes));
                         fclose(f);
+                        if (g_clipCtx.fileBatchSeq.load() == batchId)
+                            g_clipCtx.inFlightActive.store(false, std::memory_order_relaxed);
                         return;
                     }
                     totalBytes += got;
+                    if ((++chunkIdx & 3u) == 0)
+                        Sleep(1);
                 }
                 fclose(f);
                 ++sentCount;
@@ -160,16 +182,24 @@ static void sendHostClipboard(HWND hwnd) {
                 if (sendFramed(0x10000000u, 3, 0, &bBE, 4)) {
                     fprintf(stderr, "QuickViewHost clip sent batch=%u files=%u bytes=%llu\n",
                             batchId, sentCount, static_cast<unsigned long long>(totalBytes));
+                } else {
+                    fprintf(stderr, "QuickViewHost clip end send failed batch=%u\n", batchId);
                 }
             }
+            if (g_clipCtx.fileBatchSeq.load() == batchId)
+                g_clipCtx.inFlightActive.store(false, std::memory_order_relaxed);
         }).detach();
         return;
     }
-    if (busy)
-        return;
-    if (hasDrop) {
-        if (!skipReason.empty())
-            fprintf(stderr, "QuickViewHost clip skip: %s\n", skipReason.c_str());
+    if (busy || hasDrop) {
+        static DWORD lastSkipSeq = 0;
+        DWORD curSeq = GetClipboardSequenceNumber();
+        if (curSeq != lastSkipSeq) {
+            lastSkipSeq = curSeq;
+            fprintf(stderr, "QuickViewHost clip seq=%lu drop=%d busy=%d skip=%s\n",
+                    static_cast<unsigned long>(curSeq), hasDrop ? 1 : 0, busy ? 1 : 0,
+                    skipReason.empty() ? "-" : skipReason.c_str());
+        }
         return;
     }
 
@@ -260,6 +290,8 @@ int wmain(int argc, wchar_t **argv) {
     }
 
     if (!logFile.empty()) {
+        std::wstring prevLog = logFile + L".prev";
+        MoveFileExW(logFile.c_str(), prevLog.c_str(), MOVEFILE_REPLACE_EXISTING);
         HANDLE hLog = CreateFileW(logFile.c_str(), GENERIC_WRITE,
                                   FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -402,6 +434,7 @@ int wmain(int argc, wchar_t **argv) {
             g_clipCtx.parentProc = OpenProcess(SYNCHRONIZE, FALSE, parentPid);
 
         std::thread msgThread([&]() {
+            HRESULT oleHr = OleInitialize(nullptr);
             PrivacyOverlay privacyOverlay;
             g_clipCtx.privacy = &privacyOverlay;
             WNDCLASSW wc{};
@@ -427,6 +460,8 @@ int wmain(int argc, wchar_t **argv) {
             }
             g_clipCtx.hwnd = nullptr;
             g_clipCtx.privacy = nullptr;
+            if (SUCCEEDED(oleHr))
+                OleUninitialize();
         });
 
         LoopbackAudio audio;

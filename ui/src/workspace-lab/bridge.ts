@@ -39,6 +39,9 @@ export interface QuickViewStats {
   rx_bps: number;
   gaps: number;
   path: string;
+  clip_state?: string;
+  clip_received?: number;
+  clip_total?: number;
 }
 
 interface Progress { index: number; transfers: Transfer[] }

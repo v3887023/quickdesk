@@ -2,6 +2,7 @@
 #include "Stream.h"
 #include "Decoder.h"
 #include "LowDelay.h"
+#include "Workspace.h"
 #include <memory>
 #include <mutex>
 
@@ -155,8 +156,29 @@ void stream() {
                 data.resize(flen);
                 if (!receive(data.data(), int(flen)))
                     throw runtime_error("missing file clipboard payload");
-                if (!probe && clipboardSync.handleMacFilePacket(seq, data.data(), flen)) {
-                    if (window)
+                if (!probe) {
+                    static uint64_t lastReportedBytes = 0;
+                    bool ready = clipboardSync.handleMacFilePacket(seq, data.data(), flen);
+                    if (seq == 1) {
+                        auto cp = clipboardSync.progress();
+                        lastReportedBytes = cp.received;
+                        fprintf(logFile, "clip recv start total=%llu\n",
+                                static_cast<unsigned long long>(cp.total));
+                        workspace::reportClip("recv", cp.received, cp.total);
+                    } else if (seq == 2) {
+                        auto cp = clipboardSync.progress();
+                        if (cp.received >= lastReportedBytes + 262144) {
+                            lastReportedBytes = cp.received;
+                            workspace::reportClip("recv", cp.received, cp.total);
+                        }
+                    } else if (seq == 3) {
+                        auto cp = clipboardSync.progress();
+                        fprintf(logFile, "clip recv done ready=%d bytes=%llu/%llu\n",
+                                ready ? 1 : 0,
+                                static_cast<unsigned long long>(cp.received),
+                                static_cast<unsigned long long>(cp.total));
+                    }
+                    if (ready && window)
                         PostMessage(window, clipboardUpdateMessage, 0, 0);
                 }
                 continue;

@@ -137,6 +137,16 @@ export function Workspace() {
             isDevInstance && <span className="lab-badge">DEV</span>}
         </div>
         {tab && !tab.start && !tab.quickView && !state.retry && <TransferStrip state={state} send={send} />}
+        {tab?.quickView && !state.retry && state.stats && state.stats.clip_state === "recv" && (state.stats.clip_total ?? 0) > 0 && (
+          <span className="pill" style={{ marginRight: 6 }}>
+            传文件 {formatBytes(state.stats.clip_received ?? 0)}/{formatBytes(state.stats.clip_total ?? 0)}
+          </span>
+        )}
+        {tab?.quickView && !state.retry && state.stats && state.stats.clip_state === "ready" && (
+          <span className="pill" style={{ marginRight: 6, color: "#4ade80" }}>
+            文件已就绪 · 可粘贴
+          </span>
+        )}
         {tab?.quickView && !state.retry && state.stats && state.stats.width > 0 && (
           <div
             className="lab-stats tabular"

@@ -216,9 +216,14 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!embeddedCursor && pointerStyle.poll(hwnd))
                 updatePointer(hwnd);
             return 0;
-        case clipboardUpdateMessage:
+        case clipboardUpdateMessage: {
             clipboardSync.applyIncoming(clipWindow ? clipWindow : hwnd);
+            auto cp = clipboardSync.progress();
+            if (cp.recentlyReady) {
+                workspace::reportClip("ready", cp.received, cp.total);
+            }
             return 0;
+        }
         case WM_CLIPBOARDUPDATE:
             syncClipboardToMac(hwnd);
             return 0;

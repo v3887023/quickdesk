@@ -68,4 +68,15 @@ inline void reportStats(UINT w, UINT h, double fps, double lagMs, unsigned gaps,
         WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, DWORD(len), &written, nullptr);
     }
 }
+
+inline void reportClip(const char *state, unsigned long long received, unsigned long long total) {
+    if (!owner) return;
+    char line[128]{};
+    int len = sprintf_s(line, "QUICKVIEW_CLIP %s %llu %llu\n",
+                        (state && *state) ? state : "idle", received, total);
+    if (len > 0) {
+        DWORD written = 0;
+        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, DWORD(len), &written, nullptr);
+    }
+}
 } // namespace quickview::workspace

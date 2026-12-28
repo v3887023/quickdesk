@@ -27,8 +27,10 @@ pub const ONLINE_PORT: u16 = 21115;
 pub const RELAY_PORT: u16 = 21117;
 pub const LAN_DIRECT_PORT: u16 = 21188;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
-const P2P_CONNECT_TIMEOUT: Duration = Duration::from_millis(1600);
+const TCP_DIAL_TIMEOUT: Duration = Duration::from_secs(4);
+const SIGNAL_TIMEOUT: Duration = Duration::from_secs(3);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+const P2P_CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
 const SHARE_RETRY_DELAY: Duration = Duration::from_millis(750);
 
 pub struct FramedPeerStream {
@@ -397,7 +399,7 @@ async fn establish_encrypted_peer(
 
     span.mark("signal_connect");
     // 1. PunchHoleRequest to hbbs
-    let punch_tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(&id_addr))
+    let punch_tcp = timeout(TCP_DIAL_TIMEOUT, TcpStream::connect(&id_addr))
         .await
         .map_err(|_| {
             std::io::Error::new(
@@ -428,7 +430,7 @@ async fn establish_encrypted_peer(
     };
     punch_stream.send_proto(&req).await?;
 
-    let ph_msg = recv_non_kx(&mut punch_stream, CONNECT_TIMEOUT).await?;
+    let ph_msg = recv_non_kx(&mut punch_stream, SIGNAL_TIMEOUT).await?;
     let ph = match ph_msg.union {
         Some(rendezvous_message::Union::PunchHoleResponse(ph)) => ph,
         _ => bail!("信令服务器返回了意外的响应类型"),
@@ -493,7 +495,7 @@ async fn establish_encrypted_peer(
 
         let uuid = Uuid::new_v4().to_string();
         span.relay(&uuid);
-        let req_relay_tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(&id_addr))
+        let req_relay_tcp = timeout(TCP_DIAL_TIMEOUT, TcpStream::connect(&id_addr))
             .await
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "请求中继连接超时"))??;
         let mut req_relay_stream = FramedPeerStream::new(req_relay_tcp);
@@ -513,7 +515,7 @@ async fn establish_encrypted_peer(
             })
             .await?;
 
-        let rr_msg = recv_non_kx(&mut req_relay_stream, CONNECT_TIMEOUT).await?;
+        let rr_msg = recv_non_kx(&mut req_relay_stream, SIGNAL_TIMEOUT).await?;
         let final_relay_host = match rr_msg.union {
             Some(rendezvous_message::Union::RelayResponse(rr)) => {
                 if !rr.refuse_reason.is_empty() {
@@ -530,7 +532,7 @@ async fn establish_encrypted_peer(
 
         let relay_addr = ensure_port(&final_relay_host, RELAY_PORT);
         span.mark("relay_connect");
-        let relay_tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(&relay_addr))
+        let relay_tcp = timeout(TCP_DIAL_TIMEOUT, TcpStream::connect(&relay_addr))
             .await
             .map_err(|_| {
                 std::io::Error::new(

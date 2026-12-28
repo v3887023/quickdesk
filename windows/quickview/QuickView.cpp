@@ -47,6 +47,22 @@ void report() {
                width, height, fps, pathLabel.c_str(), embeddedCursor ? L"Mac 视频光标" : pointerStyle.label());
     SetWindowText(window, title);
     workspace::reportStats(width, height, fps, lag, g - prevGaps, pathLabel.c_str());
+    {
+        static int lastClipKind = 0; // 0=idle, 1=recv, 2=ready
+        auto cp = clipboardSync.progress();
+        if (cp.receiving && cp.total > 0) {
+            lastClipKind = 1;
+            workspace::reportClip("recv", cp.received, cp.total);
+        } else if (cp.recentlyReady) {
+            if (lastClipKind != 2) {
+                lastClipKind = 2;
+                workspace::reportClip("ready", cp.received, cp.total);
+            }
+        } else if (lastClipKind != 0) {
+            lastClipKind = 0;
+            workspace::reportClip("idle", 0, 0);
+        }
+    }
     prevPackets = n;
     prevDecoded = d;
     prevShown = shown;
