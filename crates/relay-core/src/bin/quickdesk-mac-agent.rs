@@ -10,8 +10,8 @@ mod macos_agent {
     use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     use quickdesk_relay_core::{
         generate_ed25519_keypair, make_host_runtime_state, maintain_host_agent,
-        set_mac_default_bitrate_kbps, HostCallbacks, HostRuntimeState, HostSessionInfo,
-        ServerConfig, TrustedClient,
+        run_lan_direct_server, set_mac_default_bitrate_kbps, HostCallbacks, HostRuntimeState,
+        HostSessionInfo, ServerConfig, TrustedClient,
     };
     use serde::{Deserialize, Serialize};
     use std::collections::HashMap;
@@ -33,7 +33,7 @@ mod macos_agent {
     }
 
     fn default_bitrate() -> i32 {
-        18000
+        24000
     }
 
     #[derive(Debug, Serialize)]
@@ -316,6 +316,7 @@ mod macos_agent {
 
         let rt = tokio::runtime::Runtime::new()?;
         rt.block_on(async move {
+            let lan_cancel = CancellationToken::new();
             let state = Arc::new(Mutex::new(AgentState {
                 config_path: config_path.clone(),
                 cfg,
@@ -325,6 +326,37 @@ mod macos_agent {
                 sessions: HashMap::new(),
                 agent_cancel: None,
             }));
+
+            {
+                let g = state.lock().unwrap();
+                let lan_shared = g.shared.clone();
+                let state_paired = state.clone();
+                let state_sess = state.clone();
+                let lan_callbacks = HostCallbacks {
+                    on_status: Arc::new(|_, _| {}),
+                    on_paired: Arc::new(move |tc| {
+                        let mut g = state_paired.lock().unwrap();
+                        g.cfg.trusted_clients.retain(|c| c.public_key != tc.public_key);
+                        g.cfg.trusted_clients.push(tc);
+                        let _ = save_config(&g.config_path, &g.cfg);
+                        g.emit_state();
+                    }),
+                    on_log: Arc::new(|msg| emit_log(msg)),
+                    on_session_change: Arc::new(move |sid, info| {
+                        let mut g = state_sess.lock().unwrap();
+                        if let Some(i) = info {
+                            g.sessions.insert(sid, i);
+                        } else {
+                            g.sessions.remove(&sid);
+                        }
+                        g.emit_state();
+                    }),
+                };
+                let lan_token = lan_cancel.clone();
+                tokio::spawn(async move {
+                    run_lan_direct_server(lan_shared, lan_token, lan_callbacks).await;
+                });
+            }
 
             restart_relay_loop(&state);
 
@@ -417,6 +449,7 @@ mod macos_agent {
                         emit_log("导入中继配置失败：未找到有效的 server 字段");
                     }
                     AgentCommand::Quit => {
+                        lan_cancel.cancel();
                         let cancel = state.lock().unwrap().agent_cancel.take();
                         if let Some(c) = cancel {
                             c.cancel();

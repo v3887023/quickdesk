@@ -11,6 +11,8 @@ pub fn set_mac_default_bitrate_kbps(kbps: i32) {
     #[cfg(not(target_os = "macos"))]
     let _ = kbps;
 }
+#[cfg(target_os = "macos")]
+pub use mac_host::run_lan_direct_server;
 #[allow(dead_code)]
 #[path = "../../../src/protocol/mod.rs"]
 mod protocol;

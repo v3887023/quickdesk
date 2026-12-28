@@ -181,7 +181,6 @@ async fn run_relay(
             "127.0.0.1",
             &local_port.to_string(),
             "--immediate",
-            "--embedded-cursor",
         ])
         .env_remove("QUICKDESK_VIEW_PARENT")
         .env_remove("QUICKDESK_TAB_OWNER")

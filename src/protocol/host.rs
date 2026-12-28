@@ -393,7 +393,7 @@ async fn handle_incoming_relay(
     stream
         .send_proto(&RendezvousMessage {
             union: Some(rendezvous_message::Union::RequestRelay(RequestRelay {
-                id: host_id.clone(),
+                id: host_id,
                 uuid,
                 socket_addr: Vec::new(),
                 relay_server: String::new(),
@@ -404,6 +404,37 @@ async fn handle_incoming_relay(
             })),
         })
         .await?;
+
+    handle_peer_stream_direct(span, stream, shared, cancel, callbacks).await
+}
+
+pub async fn handle_peer_tcp_direct(
+    span: &crate::diagnostics::Span,
+    tcp: TcpStream,
+    shared: Arc<Mutex<HostRuntimeState>>,
+    cancel: CancellationToken,
+    callbacks: &HostCallbacks,
+) -> Result<()> {
+    handle_peer_stream_direct(span, FramedPeerStream::new(tcp), shared, cancel, callbacks).await
+}
+
+async fn handle_peer_stream_direct(
+    span: &crate::diagnostics::Span,
+    mut stream: FramedPeerStream,
+    shared: Arc<Mutex<HostRuntimeState>>,
+    cancel: CancellationToken,
+    callbacks: &HostCallbacks,
+) -> Result<()> {
+    let HostCallbacks {
+        on_log,
+        on_paired,
+        on_session_change,
+        ..
+    } = callbacks;
+    let (host_id, host_sk, hostname) = {
+        let g = shared.lock().unwrap();
+        (g.host_id.clone(), g.host_sk, g.hostname.clone())
+    };
 
     span.mark("handshake");
     // 1. Peer encryption handshake (Host sends SignedId, Controller replies PublicKey)

@@ -115,7 +115,7 @@ static BOOL initVideo(void) {
         fprintf(stderr, "VT create error %d\n", err);
         return NO;
     }
-    int kbps = targetBitrateKbps > 0 ? targetBitrateKbps : (width > 1920 ? 28000 : 18000);
+    int kbps = targetBitrateKbps > 0 ? targetBitrateKbps : (width > 1920 ? 32000 : 24000);
     if (kbps < 1000) kbps = 1000;
     if (kbps > 40000) kbps = 40000;
     NSDictionary *p = @{
@@ -124,6 +124,8 @@ static BOOL initVideo(void) {
         ID(kVTCompressionPropertyKey_ProfileLevel) : ID(kVTProfileLevel_H264_High_AutoLevel),
         ID(kVTCompressionPropertyKey_ExpectedFrameRate) : @60,
         ID(kVTCompressionPropertyKey_MaxKeyFrameInterval) : @120,
+        ID(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration) : @2.0,
+        ID(kVTCompressionPropertyKey_Quality) : @0.88,
         ID(kVTCompressionPropertyKey_AverageBitRate) : @(kbps * 1000)
     };
     for (id key in p) {

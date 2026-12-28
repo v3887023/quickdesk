@@ -6,7 +6,7 @@ use prost::Message as ProstMessage;
 use std::{collections::HashMap, future::Future};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::{sleep, timeout};
 use tokio_util::codec::{Framed, FramedRead, FramedWrite};
 use tokio_util::sync::CancellationToken;
@@ -25,6 +25,7 @@ use crate::protocol::proto::*;
 pub const RENDEZVOUS_PORT: u16 = 21116;
 pub const ONLINE_PORT: u16 = 21115;
 pub const RELAY_PORT: u16 = 21117;
+pub const LAN_DIRECT_PORT: u16 = 21188;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const P2P_CONNECT_TIMEOUT: Duration = Duration::from_millis(1600);
 const SHARE_RETRY_DELAY: Duration = Duration::from_millis(750);
@@ -130,35 +131,60 @@ pub async fn bridge_encrypted_tcp(
     let mut enc_w = enc;
     let (mut local_r, mut local_w) = local.into_split();
 
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Ok(()),
-            item = framed_r.next() => {
-                match item {
-                    Some(Ok(mut frame)) => {
-                        enc_r.dec(&mut frame)?;
-                        if !frame.is_empty() {
-                            local_w.write_all(&frame).await?;
-                        }
+    let rx_cancel = cancel.child_token();
+    let tx_cancel = cancel.child_token();
+    let rx_stop = rx_cancel.clone();
+    let tx_stop = tx_cancel.clone();
+
+    let mut t_rx = tokio::spawn(async move {
+        loop {
+            let item = tokio::select! {
+                biased;
+                _ = rx_stop.cancelled() => return Ok::<(), anyhow::Error>(()),
+                res = framed_r.next() => res,
+            };
+            match item {
+                Some(Ok(mut frame)) => {
+                    enc_r.dec(&mut frame)?;
+                    if !frame.is_empty() {
+                        local_w.write_all(&frame).await?;
                     }
-                    Some(Err(e)) => return Err(anyhow::Error::new(e).context("加密通道读取失败")),
-                    None => return Ok(()),
                 }
-            }
-            read_res = local_r.read(&mut buf) => {
-                match read_res {
-                    Ok(0) => return Ok(()),
-                    Ok(n) => {
-                        let ct = enc_w.enc(&buf[..n]);
-                        framed_w.send(Bytes::from(ct)).await?;
-                    }
-                    Err(e) => return Err(anyhow::Error::new(e).context("本地连接读取失败")),
-                }
+                Some(Err(e)) => return Err(anyhow::Error::new(e).context("加密通道读取失败")),
+                None => return Ok(()),
             }
         }
-    }
+    });
+
+    let mut t_tx = tokio::spawn(async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let read_res = tokio::select! {
+                biased;
+                _ = tx_stop.cancelled() => return Ok::<(), anyhow::Error>(()),
+                res = local_r.read(&mut buf) => res,
+            };
+            match read_res {
+                Ok(0) => return Ok(()),
+                Ok(n) => {
+                    let ct = enc_w.enc(&buf[..n]);
+                    framed_w.send(Bytes::from(ct)).await?;
+                }
+                Err(e) => return Err(anyhow::Error::new(e).context("本地连接读取失败")),
+            }
+        }
+    });
+
+    let res = tokio::select! {
+        _ = cancel.cancelled() => Ok(()),
+        r = &mut t_rx => r.unwrap_or(Ok(())),
+        r = &mut t_tx => r.unwrap_or(Ok(())),
+    };
+    rx_cancel.cancel();
+    tx_cancel.cancel();
+    t_rx.abort();
+    t_tx.abort();
+    res
 }
 
 pub fn ensure_port(host: &str, default_port: u16) -> String {
@@ -506,8 +532,25 @@ async fn establish_encrypted_peer(
         mode_label = "中继";
     }
 
-    let mut stream = peer_stream.unwrap();
+    let stream = handshake_encrypted_peer(
+        span,
+        peer_stream.unwrap(),
+        peer_id,
+        peer_ed25519_pk,
+        Some(rs_pk),
+    )
+    .await?;
 
+    Ok((stream, peer_ed25519_pk, mode_label))
+}
+
+async fn handshake_encrypted_peer(
+    span: &crate::diagnostics::Span,
+    mut stream: FramedPeerStream,
+    peer_id: &str,
+    primary_pk: [u8; 32],
+    fallback_pk: Option<[u8; 32]>,
+) -> Result<FramedPeerStream> {
     span.mark("handshake");
     // 3. Peer cryptographic handshake (SignedId -> PublicKey)
     let first_msg = receive_handshake(span, &mut stream).await?;
@@ -517,8 +560,11 @@ async fn establish_encrypted_peer(
         _ => bail!("远端未发送 SignedId 握手包"),
     };
 
-    let raw_id_pk = verify_ed25519_signed(&signed_id.id, &peer_ed25519_pk)
-        .or_else(|_| verify_ed25519_signed(&signed_id.id, &rs_pk))
+    let raw_id_pk = verify_ed25519_signed(&signed_id.id, &primary_pk)
+        .or_else(|err| match fallback_pk {
+            Some(fb) => verify_ed25519_signed(&signed_id.id, &fb),
+            None => Err(err),
+        })
         .context("远端身份签名校验失败")?;
     let id_pk = IdPk::decode(raw_id_pk).context("解析远端 IdPk 失败")?;
     if id_pk.id != peer_id {
@@ -562,7 +608,7 @@ async fn establish_encrypted_peer(
         )?;
     }
 
-    Ok((stream, peer_ed25519_pk, mode_label))
+    Ok(stream)
 }
 
 pub async fn pair_with_host(
@@ -668,6 +714,66 @@ pub async fn connect_port_forward(
     Ok((tcp, leftover, mode))
 }
 
+async fn try_lan_direct_mac(
+    span: &crate::diagnostics::Span,
+    my_id: &str,
+    peer_id: &str,
+    auth: &PeerAuth,
+    bitrate_kbps: i32,
+) -> Option<FramedPeerStream> {
+    let peer_pk = expected_peer_key(auth)?;
+    let udp = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    let _ = udp.set_broadcast(true);
+    let query = format!("QD_FIND {peer_id}");
+    let target = format!("255.255.255.255:{LAN_DIRECT_PORT}");
+    let _ = udp.send_to(query.as_bytes(), &target).await;
+    let mut buf = [0u8; 256];
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(220);
+    let mut resend = tokio::time::Instant::now() + Duration::from_millis(60);
+    let mut found = None;
+    while tokio::time::Instant::now() < deadline {
+        let wait_until = resend.min(deadline);
+        tokio::select! {
+            res = udp.recv_from(&mut buf) => {
+                if let Ok((n, src)) = res {
+                    if let Ok(line) = std::str::from_utf8(&buf[..n]) {
+                        let mut parts = line.split_whitespace();
+                        if parts.next() == Some("QD_HERE") && parts.next() == Some(peer_id) {
+                            if let Some(Ok(tcp_port)) = parts.next().map(str::parse::<u16>) {
+                                if tcp_port != 0 {
+                                    found = Some((src.ip(), tcp_port));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(wait_until) => {
+                if tokio::time::Instant::now() < deadline {
+                    let _ = udp.send_to(query.as_bytes(), &target).await;
+                    resend = deadline;
+                }
+            }
+        }
+    }
+    let (ip, tcp_port) = found?;
+    span.mark("lan_direct_connect");
+    let tcp = timeout(
+        Duration::from_millis(600),
+        TcpStream::connect((ip, tcp_port)),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let stream = handshake_encrypted_peer(span, FramedPeerStream::new(tcp), peer_id, peer_pk, None)
+        .await
+        .ok()?;
+    authenticate_forward(span, stream, my_id, peer_id, auth, (MAC_HOST, bitrate_kbps))
+        .await
+        .ok()
+}
+
 pub async fn login_mac_stream(
     span: &crate::diagnostics::Span,
     server: &ServerConfig,
@@ -677,6 +783,12 @@ pub async fn login_mac_stream(
     bitrate_kbps: i32,
     force_relay: bool,
 ) -> Result<(FramedPeerStream, &'static str)> {
+    if !force_relay {
+        if let Some(stream) = try_lan_direct_mac(span, my_id, peer_id, auth, bitrate_kbps).await {
+            span.mark("lan_direct_ready");
+            return Ok((stream, "局域网直连"));
+        }
+    }
     login_forward(
         span,
         server,

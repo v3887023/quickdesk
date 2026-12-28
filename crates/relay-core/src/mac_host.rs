@@ -1,18 +1,22 @@
 use crate::diagnostics::Span;
-use crate::protocol::host::{send_login_error, send_peer_info, HostCallbacks, HostSessionInfo};
-use crate::protocol::tunnel::{bridge_encrypted_tcp, FramedPeerStream};
+use crate::protocol::host::{
+    handle_peer_tcp_direct, send_login_error, send_peer_info, HostCallbacks, HostRuntimeState,
+    HostSessionInfo,
+};
+use crate::protocol::tunnel::{bridge_encrypted_tcp, FramedPeerStream, LAN_DIRECT_PORT};
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::process::{Child, Command, Stdio};
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
-static DEFAULT_BITRATE_KBPS: AtomicI32 = AtomicI32::new(18000);
+const FLAG_SHOWS_CURSOR: i32 = 1 << 30;
+static DEFAULT_BITRATE_KBPS: AtomicI32 = AtomicI32::new(24000);
 
 pub fn set_default_bitrate_kbps(kbps: i32) {
     DEFAULT_BITRATE_KBPS.store(kbps.clamp(1000, 40000), Ordering::Relaxed);
@@ -109,20 +113,27 @@ pub async fn handle_session(
         .ok_or_else(|| anyhow!("临时共享目录路径包含非 UTF-8 字符"))?
         .to_string();
 
-    let bitrate = if requested_bitrate_kbps > 0 {
-        requested_bitrate_kbps.clamp(1000, 40000)
+    let shows_cursor = (requested_bitrate_kbps & FLAG_SHOWS_CURSOR) != 0;
+    let raw_kbps = requested_bitrate_kbps & 0x3FFF_FFFF;
+    let bitrate = if raw_kbps > 0 {
+        raw_kbps.clamp(1000, 40000)
     } else {
         default_bitrate_kbps()
     };
 
+    let mut args = vec![
+        "--host".to_string(),
+        dir_str,
+        "desktop".to_string(),
+        "retina".to_string(),
+        format!("bitrate={bitrate}"),
+    ];
+    if shows_cursor {
+        args.push("shows-cursor".to_string());
+    }
+
     let child = Command::new(&quickdesk_bin)
-        .args([
-            "--host",
-            &dir_str,
-            "desktop",
-            "shows-cursor",
-            &format!("bitrate={bitrate}"),
-        ])
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -229,4 +240,64 @@ pub async fn handle_session(
     pulse_cancel.cancel();
     drop(cleanup);
     res
+}
+
+pub async fn run_lan_direct_server(
+    shared: Arc<Mutex<HostRuntimeState>>,
+    cancel: CancellationToken,
+    callbacks: HostCallbacks,
+) {
+    let udp_res = UdpSocket::bind(("0.0.0.0", LAN_DIRECT_PORT)).await;
+    let tcp_res = TcpListener::bind(("0.0.0.0", LAN_DIRECT_PORT)).await;
+    let (Ok(udp), Ok(tcp)) = (udp_res, tcp_res) else {
+        (callbacks.on_log)(format!(
+            "局域网直连端口 {} 不可用，仅使用中继/P2P 通道",
+            LAN_DIRECT_PORT
+        ));
+        return;
+    };
+
+    let udp_shared = shared.clone();
+    let udp_cancel = cancel.child_token();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 256];
+        loop {
+            let recv = tokio::select! {
+                _ = udp_cancel.cancelled() => break,
+                r = udp.recv_from(&mut buf) => r,
+            };
+            let Ok((n, src)) = recv else { continue };
+            let Ok(text) = std::str::from_utf8(&buf[..n]) else { continue };
+            let mut parts = text.split_whitespace();
+            if parts.next() == Some("QD_FIND") {
+                let target = parts.next().unwrap_or("");
+                let host_id = udp_shared.lock().unwrap().host_id.clone();
+                if target == host_id {
+                    let reply = format!("QD_HERE {host_id} {LAN_DIRECT_PORT}");
+                    let _ = udp.send_to(reply.as_bytes(), src).await;
+                }
+            }
+        }
+    });
+
+    loop {
+        let accepted = tokio::select! {
+            _ = cancel.cancelled() => break,
+            r = tcp.accept() => r,
+        };
+        let Ok((stream, _peer_addr)) = accepted else {
+            continue;
+        };
+        let _ = stream.set_nodelay(true);
+        let shared_c = shared.clone();
+        let cancel_c = cancel.child_token();
+        let cb_c = callbacks.clone();
+        tokio::spawn(async move {
+            let span = Span::new("lan_direct");
+            if let Err(e) = handle_peer_tcp_direct(&span, stream, shared_c, cancel_c, &cb_c).await {
+                span.error("lan_session_error", &e);
+                (cb_c.on_log)(format!("局域网直连会话结束: {e}"));
+            }
+        });
+    }
 }
