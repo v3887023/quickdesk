@@ -12,6 +12,7 @@ fn main() {
             ("QUICKDESK_PACKAGED_RDP", "quickrdp.exe"),
             ("QUICKDESK_PACKAGED_SHARE", "QuickDeskShare.exe"),
             ("QUICKDESK_PACKAGED_QUICKVIEW", "QuickViewCursor.exe"),
+            ("QUICKDESK_PACKAGED_QUICKVIEW_HOST", "QuickViewHost.exe"),
         ] {
             let file = payload.join(relative);
             assert!(

@@ -41,60 +41,67 @@ pub fn start_host_impl(app: &AppHandle, backend: &Arc<AppBackend>) -> Result<(),
     let back_sess = backend.clone();
     let host_rt = backend.host_runtime.clone();
 
+    let callbacks = HostCallbacks {
+        on_status: Arc::new(move |online, msg| {
+            if status_cancel.is_cancelled() {
+                return;
+            }
+            back_s.host_online.store(online, Ordering::SeqCst);
+            *back_s.host_status.lock().unwrap() = msg;
+            emit_state_and_tray(&app_s, &back_s);
+        }),
+        on_paired: Arc::new(move |tc| {
+            let cname = tc.name.clone();
+            {
+                let mut g = back_p.config.lock().unwrap();
+                g.host
+                    .trusted_clients
+                    .retain(|c| c.public_key != tc.public_key);
+                g.host.trusted_clients.push(tc);
+                let _ = save_config(&g);
+            }
+            emit_toast(
+                &app_p,
+                "success",
+                format!("新设备「{}」已完成信任配对", cname),
+            );
+            emit_state_and_tray(&app_p, &back_p);
+        }),
+        on_log: Arc::new(move |line| {
+            {
+                let mut logs = back_l.host_logs.lock().unwrap();
+                logs.push(line);
+                if logs.len() > 20 {
+                    logs.remove(0);
+                }
+            }
+            emit_state_and_tray(&app_l, &back_l);
+        }),
+        on_session_change: Arc::new(move |sid, maybe_info| {
+            {
+                let mut list = back_sess.active_host_sessions.lock().unwrap();
+                list.retain(|s| s.session_id != sid);
+                if let Some(info) = maybe_info {
+                    list.push(info);
+                }
+            }
+            emit_state_and_tray(&app_sess, &back_sess);
+        }),
+    };
+
+    #[cfg(windows)]
+    if !crate::edition::DEV {
+        let lan_shared = host_rt.clone();
+        let lan_cancel = cancel.clone();
+        let lan_callbacks = callbacks.clone();
+        tauri::async_runtime::spawn(async move {
+            crate::win_quickview_host::run_lan_direct_server(lan_shared, lan_cancel, lan_callbacks)
+                .await;
+        });
+    }
+
     tauri::async_runtime::spawn(async move {
-        maintain(
-            move || server.clone(),
-            host_rt,
-            cancel,
-            HostCallbacks {
-                on_status: Arc::new(move |online, msg| {
-                    if status_cancel.is_cancelled() {
-                        return;
-                    }
-                    back_s.host_online.store(online, Ordering::SeqCst);
-                    *back_s.host_status.lock().unwrap() = msg;
-                    emit_state_and_tray(&app_s, &back_s);
-                }),
-                on_paired: Arc::new(move |tc| {
-                    let cname = tc.name.clone();
-                    {
-                        let mut g = back_p.config.lock().unwrap();
-                        g.host
-                            .trusted_clients
-                            .retain(|c| c.public_key != tc.public_key);
-                        g.host.trusted_clients.push(tc);
-                        let _ = save_config(&g);
-                    }
-                    emit_toast(
-                        &app_p,
-                        "success",
-                        format!("新设备「{}」已完成信任配对", cname),
-                    );
-                    emit_state_and_tray(&app_p, &back_p);
-                }),
-                on_log: Arc::new(move |line| {
-                    {
-                        let mut logs = back_l.host_logs.lock().unwrap();
-                        logs.push(line);
-                        if logs.len() > 20 {
-                            logs.remove(0);
-                        }
-                    }
-                    emit_state_and_tray(&app_l, &back_l);
-                }),
-                on_session_change: Arc::new(move |sid, maybe_info| {
-                    {
-                        let mut list = back_sess.active_host_sessions.lock().unwrap();
-                        list.retain(|s| s.session_id != sid);
-                        if let Some(info) = maybe_info {
-                            list.push(info);
-                        }
-                    }
-                    emit_state_and_tray(&app_sess, &back_sess);
-                }),
-            },
-        )
-        .await;
+        maintain(move || server.clone(), host_rt, cancel, callbacks).await;
     });
 
     Ok(())

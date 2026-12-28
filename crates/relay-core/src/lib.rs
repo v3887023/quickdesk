@@ -72,6 +72,26 @@ mod sharing {
     }
 }
 
+#[cfg(windows)]
+mod win_quickview_host {
+    use anyhow::{bail, Result};
+    use crate::diagnostics::Span;
+    use crate::protocol::{host::HostCallbacks, tunnel::FramedPeerStream};
+
+    pub async fn handle_session(
+        _stream: FramedPeerStream,
+        _hostname: &str,
+        _client_label: String,
+        _requested_bitrate_kbps: i32,
+        _is_lan_direct: bool,
+        _callbacks: &HostCallbacks,
+        _span: &Span,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        bail!("win_quickview_host is unavailable in quickdesk-relay-core")
+    }
+}
+
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use protocol::{

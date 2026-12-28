@@ -629,6 +629,22 @@ async fn handle_peer_stream_direct(
             result = crate::sharing::host(stream, client_label, callbacks, span, &login.hwid) => result,
         };
     }
+    #[cfg(windows)]
+    if pf.host == MAC_HOST {
+        return tokio::select! {
+            _ = cancel.cancelled() => Ok(()),
+            result = crate::win_quickview_host::handle_session(
+                stream,
+                &hostname,
+                client_label,
+                pf.port,
+                is_lan_direct,
+                callbacks,
+                span,
+                cancel.clone(),
+            ) => result,
+        };
+    }
     #[cfg(target_os = "macos")]
     if pf.host == MAC_HOST {
         return tokio::select! {

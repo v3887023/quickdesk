@@ -133,7 +133,11 @@ async fn run_relay(
     notify: &Notify,
     span: &crate::diagnostics::Span,
 ) -> Result<()> {
-    ensure!(d.os == "macos", "仅支持 macOS QuickView 设备");
+    ensure!(
+        d.os == "macos" || d.os == "windows",
+        "仅支持 macOS / Windows QuickView 设备"
+    );
+    let target_label = if d.os == "macos" { "Mac" } else { "Windows" };
     let exe = crate::desktop_components::executable(crate::desktop_components::Component::QuickView)?;
     ensure!(exe.is_file(), "缺少 QuickViewCursor.exe，请构建 Mac 查看器组件");
 
@@ -191,7 +195,7 @@ async fn run_relay(
                 }
                 notify(
                     d.id.clone(),
-                    format!("Mac 断线重连中 ({attempt}/{MAX_RECONNECTS})…"),
+                    format!("{target_label} 断线重连中 ({attempt}/{MAX_RECONNECTS})…"),
                     ConnPhase::Connecting,
                     None,
                 );
@@ -264,7 +268,7 @@ async fn run_relay(
         span.mark("viewer_ready");
         notify(
             d.id.clone(),
-            format!("Mac 已连接 ({mode_label})"),
+            format!("{target_label} 已连接 ({mode_label})"),
             ConnPhase::Connected,
             Some(mode_label.into()),
         );
@@ -318,7 +322,7 @@ async fn run_relay(
         }
         notify(
             d.id.clone(),
-            format!("Mac 断线重连中 ({attempt}/{MAX_RECONNECTS})…"),
+            format!("{target_label} 断线重连中 ({attempt}/{MAX_RECONNECTS})…"),
             ConnPhase::Connecting,
             None,
         );

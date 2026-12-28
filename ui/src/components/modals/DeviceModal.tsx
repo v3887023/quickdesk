@@ -81,7 +81,10 @@ export function DeviceModal({
   const [pinned, setPinned] = useState(editing?.pinned ?? false);
   const [os, setOs] = useState(editing?.os ?? "windows");
   const wasQuickView = editing?.mode === "quickview";
-  const [manualMode, setMode] = useState(wasQuickView ? "rdp" : editing?.mode ?? "rdp");
+  const wasRelayQuickView = wasQuickView && editing?.auth_mode === "trusted_key";
+  const [manualMode, setMode] = useState(
+    wasRelayQuickView ? "quickview" : wasQuickView ? "rdp" : editing?.mode ?? "rdp"
+  );
   const [peerId, setPeerId] = useState(editing?.peer_id ?? "");
   const [password, setPassword] = useState(editing?.password ?? "");
   const [remotePort, setRemotePort] = useState(String(editing?.remote_port ?? 3389));
@@ -389,6 +392,7 @@ export function DeviceModal({
                 {(
                   [
                     ["rdp", isDevInstance ? "远程桌面" : "RDP 桌面"],
+                    ...(supportsQuickView && !direct ? [["quickview", "QuickView"] as const] : []),
                     ["vnc", "Mac VNC"],
                     ["rustdesk", "RustDesk"],
                     ["ssh", "SSH"],

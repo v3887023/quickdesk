@@ -17,6 +17,8 @@ mod install;
 mod launcher;
 #[cfg(windows)]
 mod sharing;
+#[cfg(windows)]
+mod win_quickview_host;
 mod platform;
 #[cfg(all(windows, feature = "dev-instance"))]
 mod preview;

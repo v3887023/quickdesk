@@ -7,6 +7,8 @@ pub enum Component {
     Share,
     #[cfg(all(windows, any(feature = "dev-instance", feature = "desktop-release")))]
     QuickView,
+    #[cfg(windows)]
+    QuickViewHost,
 }
 
 pub fn executable(component: Component) -> Result<PathBuf> {
@@ -16,6 +18,8 @@ pub fn executable(component: Component) -> Result<PathBuf> {
         Component::Share => "QuickDeskShare.exe",
         #[cfg(all(windows, any(feature = "dev-instance", feature = "desktop-release")))]
         Component::QuickView => "QuickViewCursor.exe",
+        #[cfg(windows)]
+        Component::QuickViewHost => "QuickViewHost.exe",
     };
     #[cfg(all(windows, feature = "desktop-release", not(feature = "dev-instance")))]
     {
@@ -23,6 +27,7 @@ pub fn executable(component: Component) -> Result<PathBuf> {
             Component::Rdp => include_bytes!(env!("QUICKDESK_PACKAGED_RDP")),
             Component::Share => include_bytes!(env!("QUICKDESK_PACKAGED_SHARE")),
             Component::QuickView => include_bytes!(env!("QUICKDESK_PACKAGED_QUICKVIEW")),
+            Component::QuickViewHost => include_bytes!(env!("QUICKDESK_PACKAGED_QUICKVIEW_HOST")),
         };
         embedded::materialize("LOCALAPPDATA", relative, bytes)
     }
