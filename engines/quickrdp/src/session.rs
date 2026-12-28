@@ -51,13 +51,21 @@ pub struct Session {
     display: display::DisplayControl,
     activation: reactivate::Activation,
     keepalive: keepalive::Keepalive,
+    suppress_output_support: bool,
+    #[cfg(target_os = "android")]
+    output_suppressed: bool,
 }
 
 impl Session {
     /// 用连接阶段的结果构建会话状态机。
     pub fn new(result: ConnectionResult, framed: RdpFramed) -> Self {
+        #[cfg(target_os = "android")]
+        let pixel_format = PixelFormat::RgbX32;
+        #[cfg(not(target_os = "android"))]
+        let pixel_format = PixelFormat::BgrX32;
+
         let image = DecodedImage::new(
-            PixelFormat::BgrX32,
+            pixel_format,
             result.desktop_size.width,
             result.desktop_size.height,
         );
@@ -81,6 +89,9 @@ impl Session {
             display: display::DisplayControl::default(),
             activation: reactivate::Activation::new(result.activation_factory),
             keepalive: keepalive::Keepalive::new(result.refresh_rect_support),
+            suppress_output_support: result.suppress_output_support,
+            #[cfg(target_os = "android")]
+            output_suppressed: false,
         }
     }
 
@@ -114,6 +125,82 @@ impl Session {
         self.framed.get_inner().0.set_read_timeout(timeout)
     }
 
+    /// 绑定用于打断会话读等待的 `eventfd`（仅 Android）。
+    #[cfg(target_os = "android")]
+    pub fn set_wake_fd(&self, fd: i32) {
+        self.framed.get_inner().0.set_wake_fd(fd);
+    }
+
+    /// 切换是否以 0ms 非阻塞模式轮询底层 TCP（用于突发性排空已到达 PDU）。
+    #[cfg(target_os = "android")]
+    pub fn set_nonblocking_poll(&self, nonblocking: bool) {
+        self.framed.get_inner().0.set_nonblocking_poll(nonblocking);
+    }
+
+    /// 返回本次底层 TCP 连接累计接收与发送字节数（仅 Android）。
+    #[cfg(target_os = "android")]
+    pub fn traffic_bytes(&self) -> (u64, u64) {
+        self.framed.get_inner().0.traffic_bytes()
+    }
+
+    /// 服务端是否支持 `TS_SUPPRESS_OUTPUT_PDU`（仅 Android）。
+    #[cfg(target_os = "android")]
+    pub fn supports_suppress_output(&self) -> bool {
+        self.suppress_output_support
+    }
+
+    /// 通知服务端暂停或恢复桌面画面推送（用于 Android 退后台低流量保活与回前台秒恢复）。
+    #[cfg(target_os = "android")]
+    pub fn set_output_suppressed(&mut self, suppressed: bool) -> anyhow::Result<bool> {
+        if !self.suppress_output_support || self.activation.pending() {
+            return Ok(false);
+        }
+        let resume = if suppressed {
+            None
+        } else {
+            let (w, h) = self.desktop_size();
+            if w == 0 || h == 0 {
+                return Ok(false);
+            }
+            Some((w, h))
+        };
+        let frame = self
+            .stage
+            .encode_suppress_output(resume)
+            .map_err(|e| anyhow::anyhow!("编码 SuppressOutput 失败: {e}"))?;
+        self.framed
+            .write_all(&frame)
+            .inspect_err(|e| crate::health::fault("write", Some(e)))
+            .map_err(NetworkFailure::session)
+            .context("发送 SuppressOutput 失败")?;
+        self.output_suppressed = suppressed;
+        Ok(true)
+    }
+
+    /// EGFX 异步硬解队列中是否还有尚未吐出的解码帧（仅 Android）。
+    #[cfg(target_os = "android")]
+    pub fn has_pending_decodes(&self) -> bool {
+        self.stage
+            .get_dvc::<ironrdp_egfx::client::GraphicsPipelineClient>()
+            .is_some_and(|c| c.processor().has_pending_decodes())
+    }
+
+    /// 轮询 EGFX 异步硬解结果并应用到会话画面（仅 Android）。
+    #[cfg(target_os = "android")]
+    pub fn poll_graphics_pipeline(&mut self, now_ms: u64) -> anyhow::Result<Vec<ActiveStageOutput>> {
+        self.stage
+            .poll_graphics_pipeline(&mut self.image, ironrdp::core::MonotonicInstant::from_millis(now_ms))
+            .map_err(|e| anyhow::anyhow!("轮询 EGFX 解码失败: {e}"))
+    }
+
+    /// 远端显示控制通道是否就绪且当前没有未完成的布局/重激活请求（仅 Android 动态分辨率用）。
+    #[cfg(target_os = "android")]
+    pub fn can_request_layout(&self) -> bool {
+        self.stage.display_control_capabilities().is_some()
+            && !self.display.is_pending()
+            && !self.activation.pending()
+    }
+
     /// 读取并处理一帧服务端数据；读取超时返回 `Ok(None)`。
     pub fn read_frame(&mut self) -> anyhow::Result<Option<Vec<ActiveStageOutput>>> {
         if self.activation.pending() {
@@ -138,7 +225,13 @@ impl Session {
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
-                self.refresh_if_idle()?;
+                #[cfg(target_os = "android")]
+                let suppress_idle = self.output_suppressed;
+                #[cfg(not(target_os = "android"))]
+                let suppress_idle = false;
+                if !suppress_idle {
+                    self.refresh_if_idle()?;
+                }
                 Ok(None)
             }
             Err(e) => {
@@ -211,10 +304,13 @@ impl Session {
         let mut server_info = None;
         if let Some(origin) = termination {
             server_info = self.stage.take_server_error_info();
+            #[cfg(not(target_os = "android"))]
             if crate::sidecar::enabled() {
                 let code = server_info.map_or(-1, |info| i64::from(info.as_u32()));
                 eprintln!("QDLAYOUT v1 terminate {origin} {code}");
             }
+            #[cfg(target_os = "android")]
+            let _ = origin;
         }
         for output in outputs {
             match output {

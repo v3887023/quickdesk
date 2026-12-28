@@ -19,7 +19,7 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-windows:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -64,53 +64,150 @@ jobs:
           QUICKDESK_RELEASE_PAYLOAD: target/windows-release/payload
         run: cargo test --locked --features desktop-release --quiet
 
-      - name: Upload verification package
-        if: github.event_name == 'workflow_dispatch' && inputs.verify_only
+      - name: Upload Windows release artifact
         uses: actions/upload-artifact@v4
         with:
-          name: quickdesk-windows-verification
-          path: target/windows-release/quickdesk-windows-x64.zip
+          name: quickdesk-windows-release
+          path: |
+            target/windows-release/quickdesk.exe
+            target/windows-release/quickdesk-windows-x64.zip
           if-no-files-found: error
           retention-days: 3
 
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Rust toolchain (Android aarch64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo dependencies (Android)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            engines/quickrdp -> target/android-ci/rust
+
+      - name: Install Android NDK 27.3 and build-tools 35.0.0
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;27.3.13750724" \
+            "build-tools;35.0.0"
+
+      - name: Build quickrdp Android native library
+        env:
+          CARGO_INCREMENTAL: 0
+        run: |
+          NDK_BIN="$ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android29-clang"
+          export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          cargo rustc --locked \
+            --manifest-path engines/quickrdp/Cargo.toml \
+            --lib \
+            --target aarch64-linux-android \
+            --target-dir target/android-ci/rust \
+            --profile android-release \
+            --crate-type cdylib
+          mkdir -p target/android-dev/jniLibs/arm64-v8a
+          "$NDK_BIN/llvm-strip" --strip-unneeded \
+            -o target/android-dev/jniLibs/arm64-v8a/libquickrdp.so \
+            target/android-ci/rust/aarch64-linux-android/android-release/libquickrdp.so
+
+      - name: Build & sign Android Release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION="${{ inputs.tag }}"
+          if [ -z "$VERSION" ]; then
+            if [ "${{ github.ref_type }}" = "tag" ]; then
+              VERSION="${{ github.ref_name }}"
+            else
+              VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+            fi
+          fi
+          VERSION="${VERSION#v}"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/quickdesk-release.jks"
+            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/quickdesk-release.jks"
+          fi
+          chmod +x android/gradlew
+          (cd android && ./gradlew :app:assembleRelease --no-daemon -PquickdeskVersionName="$VERSION")
+          mkdir -p target/android-release
+          cp android/app/build/outputs/apk/release/app-release.apk target/android-release/quickdesk-android-arm64.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify target/android-release/quickdesk-android-arm64.apk
+
+      - name: Upload Android release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickdesk-android-release
+          path: target/android-release/quickdesk-android-arm64.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  publish-release:
+    needs: [build-windows, build-android]
+    if: github.event_name == 'push' || !inputs.verify_only
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
       - name: Publish or update GitHub Release
-        if: github.event_name == 'push' || !inputs.verify_only
-        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "${{ inputs.tag }}".Trim()
-          if ([string]::IsNullOrWhiteSpace($tag)) {
-            if ("${{ github.ref_type }}" -eq "tag") {
-              $tag = "${{ github.ref_name }}"
-            } else {
-              $cargo = Get-Content Cargo.toml -Raw
-              if ($cargo -match 'version\s*=\s*"([^"]+)"') {
-                $tag = "v$($Matches[1])"
-              } else {
-                throw "Unable to determine release tag"
-              }
-            }
-          }
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            if [ "${{ github.ref_type }}" = "tag" ]; then
+              TAG="${{ github.ref_name }}"
+            else
+              VER="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+              TAG="v${VER}"
+            fi
+          fi
 
-          $exe = "target/windows-release/quickdesk.exe"
-          $zip = "target/windows-release/quickdesk-windows-x64.zip"
+          EXE="release-assets/quickdesk.exe"
+          ZIP="release-assets/quickdesk-windows-x64.zip"
+          APK="release-assets/quickdesk-android-arm64.apk"
 
-          gh release view $tag 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $exe $zip --clobber
-          } else {
-            $prevTag = git describe --tags --abbrev=0 "$tag^" 2>$null
-            if ($prevTag) {
-              $commits = git log "$prevTag..$tag" --pretty=format:"- %s" 2>$null
-              $notes = ($commits -join "`n") + "`n`nFull Changelog: https://github.com/${{ github.repository }}/compare/$prevTag...$tag"
-            } else {
-              $commits = git log -n 15 --pretty=format:"- %s" 2>$null
-              $notes = $commits -join "`n"
-            }
-            if ([string]::IsNullOrWhiteSpace($notes)) {
-              gh release create $tag $exe $zip --title "QuickDesk $tag" --generate-notes
-            } else {
-              gh release create $tag $exe $zip --title "QuickDesk $tag" --notes $notes
-            }
-          }
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$EXE" "$ZIP" "$APK" --clobber
+          else
+            PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+            if [ -n "$PREV_TAG" ]; then
+              NOTES="$(git log "${PREV_TAG}..${TAG}" --pretty=format:'- %s')
+
+Full Changelog: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+            else
+              NOTES="$(git log -n 15 --pretty=format:'- %s')"
+            fi
+            if [ -z "$NOTES" ]; then
+              gh release create "$TAG" "$EXE" "$ZIP" "$APK" --title "QuickDesk $TAG" --generate-notes
+            else
+              gh release create "$TAG" "$EXE" "$ZIP" "$APK" --title "QuickDesk $TAG" --notes "$NOTES"
+            fi
+          fi

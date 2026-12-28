@@ -11,6 +11,9 @@ use super::Session;
 use crate::connection::NetworkFailure;
 use crate::screens::{ScreenLayout, ScreenSpec, physical_size_mm};
 
+#[cfg(target_os = "android")]
+const TIMEOUT: Duration = Duration::from_millis(1200);
+#[cfg(not(target_os = "android"))]
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
@@ -112,6 +115,11 @@ impl Session {
 }
 
 impl DisplayControl {
+    #[cfg(target_os = "android")]
+    pub(super) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn reset(&mut self, size: (u16, u16)) {
         if let Some(pending) = self.pending.as_mut() {
             eprintln!("QDLAYOUT reset size={size:?}");

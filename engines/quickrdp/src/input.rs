@@ -1,11 +1,17 @@
 //! 输入处理：winit 事件到 IronRDP 输入操作/扫描码的映射，以及会话侧的输入状态机（`Database`）封装。
 
-use ironrdp::input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
+use ironrdp::input::Operation;
+#[cfg(not(target_os = "android"))]
+use ironrdp::input::{MouseButton, MousePosition, Scancode, WheelRotations};
 use ironrdp::pdu::input::fast_path::FastPathInputEvent;
+#[cfg(not(target_os = "android"))]
 use tracing::warn;
+#[cfg(not(target_os = "android"))]
 use winit::event::{ElementState, KeyEvent, MouseButton as WinitMouseButton, MouseScrollDelta};
+#[cfg(not(target_os = "android"))]
 use winit::keyboard::{KeyCode, PhysicalKey};
 
+#[cfg(not(target_os = "android"))]
 use crate::framebuffer::Viewport;
 
 /// 界面线程发给会话线程的输入消息。
@@ -19,13 +25,13 @@ pub enum InputMessage {
 
 /// 会话线程侧的输入状态机：把输入操作转换成 Fast-Path 输入事件。
 pub struct InputState {
-    database: Database,
+    database: ironrdp::input::Database,
 }
 
 impl InputState {
     pub fn new() -> Self {
         Self {
-            database: Database::new(),
+            database: ironrdp::input::Database::new(),
         }
     }
 
@@ -54,6 +60,7 @@ impl Default for InputState {
 }
 
 /// 把 winit 键盘事件映射为 RDP 操作（修饰键也通过普通按键的扫描码上报）。
+#[cfg(not(target_os = "android"))]
 pub fn keyboard_operations(event: &KeyEvent) -> Vec<Operation> {
     let PhysicalKey::Code(key_code) = event.physical_key else {
         warn!(physical_key = ?event.physical_key, "无法识别的物理按键，已忽略");
@@ -72,6 +79,7 @@ pub fn keyboard_operations(event: &KeyEvent) -> Vec<Operation> {
 }
 
 /// 把 winit 鼠标按键事件映射为 RDP 操作。
+#[cfg(not(target_os = "android"))]
 pub fn mouse_button_operation(state: ElementState, button: WinitMouseButton) -> Option<Operation> {
     let mouse_button = match button {
         WinitMouseButton::Left => MouseButton::Left,
@@ -91,6 +99,7 @@ pub fn mouse_button_operation(state: ElementState, button: WinitMouseButton) -> 
 /// 把 winit 滚轮事件映射为 RDP 滚轮操作。
 ///
 /// 行滚动（普通鼠标滚轮）按每格约 100 个单位换算；像素滚动（触控板）直接使用原始增量。
+#[cfg(not(target_os = "android"))]
 pub fn wheel_operations(delta: MouseScrollDelta) -> Vec<Operation> {
     let axes = match delta {
         MouseScrollDelta::LineDelta(delta_x, delta_y) => [
@@ -115,11 +124,13 @@ pub fn wheel_operations(delta: MouseScrollDelta) -> Vec<Operation> {
 }
 
 /// 本机快捷键 `Ctrl+Alt+End`（与 mstsc 一致）应转换为远端 `Ctrl+Alt+Delete` 的判定。
+#[cfg(not(target_os = "android"))]
 pub fn is_ctrl_alt_del_shortcut(ctrl_down: bool, alt_down: bool, key_code: KeyCode) -> bool {
     ctrl_down && alt_down && key_code == KeyCode::End
 }
 
 /// 远端 `Ctrl+Alt+Delete` 中额外注入的 Delete 按键操作（Ctrl/Alt 已作为普通按键转发）。
+#[cfg(not(target_os = "android"))]
 pub fn remote_ctrl_alt_del_operations() -> [Operation; 2] {
     let delete = Scancode::from_u8(true, 0x53);
     [
@@ -129,6 +140,7 @@ pub fn remote_ctrl_alt_del_operations() -> [Operation; 2] {
 }
 
 /// 把窗口内物理像素坐标映射为远程桌面坐标（按比例缩放并夹取到有效范围）。
+#[cfg(not(target_os = "android"))]
 pub fn to_remote_position(
     x: f64,
     y: f64,
@@ -152,6 +164,7 @@ pub fn to_remote_position(
 ///
 /// `origin` 是当前虚拟屏在远程桌面（多屏拼接后的整体画面）中的左上角偏移；
 /// `screen_width x screen_height` 是该虚拟屏的尺寸。
+#[cfg(not(target_os = "android"))]
 pub fn to_remote_position_in(
     x: f64,
     y: f64,
@@ -181,6 +194,7 @@ pub fn to_remote_position_in(
 
 /// 把窗口内容区内的物理像素坐标按等比居中视口 [`Viewport`] 映射为远程桌面坐标；
 /// 落在黑边或视口外时返回 `None`（不向远端发送鼠标移动）。
+#[cfg(not(target_os = "android"))]
 pub fn to_remote_position_with_viewport(
     x: f64,
     y: f64,
@@ -211,6 +225,7 @@ pub fn to_remote_position_with_viewport(
 }
 
 /// 把 winit 物理按键码映射为 PC/AT Set-1 扫描码（与 mstsc 等标准 RDP 客户端一致）。
+#[cfg(not(target_os = "android"))]
 pub(crate) fn map_key_code(key_code: KeyCode) -> Option<Scancode> {
     let (extended, code) = match key_code {
         KeyCode::Escape => (false, 0x01),
@@ -376,7 +391,9 @@ pub(crate) fn map_key_code(key_code: KeyCode) -> Option<Scancode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ironrdp::input::{MouseButton, MousePosition, Scancode};
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn maps_common_keys_to_set1_scancodes() {
         assert_eq!(
@@ -406,6 +423,7 @@ mod tests {
         assert_eq!(map_key_code(KeyCode::Pause), None);
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn maps_wheel_lines_to_rotation_units() {
         let operations = wheel_operations(MouseScrollDelta::LineDelta(0.0, 1.0));
@@ -431,6 +449,7 @@ mod tests {
         assert!(wheel_operations(MouseScrollDelta::LineDelta(0.0, 0.0)).is_empty());
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn maps_window_coordinates_to_remote_desktop() {
         let pos = to_remote_position(640.0, 400.0, 1280, 800, 1280, 800).unwrap();
@@ -446,6 +465,7 @@ mod tests {
         assert!(to_remote_position(0.0, 0.0, 0, 0, 1280, 800).is_none());
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn maps_ctrl_alt_end_to_remote_delete() {
         assert!(is_ctrl_alt_del_shortcut(true, true, KeyCode::End));
@@ -459,6 +479,7 @@ mod tests {
         assert!(matches!(operations[1], Operation::KeyReleased(sc) if sc == expected));
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn maps_window_coordinates_into_offset_screen() {
         // 第二个虚拟屏位于 (1280, 0)，尺寸 1024x768；窗口内容区 1024x768。
@@ -470,6 +491,7 @@ mod tests {
         assert_eq!((pos.x, pos.y), (2303, 767));
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn maps_viewport_and_rejects_letterbox_bars() {
         // 内容区 200x100 中，画面等比居中在 x=10..110, y=5..55（100x50）。
@@ -514,5 +536,16 @@ mod tests {
         // 重复按下同一个键不会产生新的按下事件（先产生释放再按下由 Database 处理）。
         let release = state.apply([InputMessage::ReleaseAll]);
         assert_eq!(release.len(), 1);
+    }
+
+    #[test]
+    fn atomic_click_produces_move_press_release_in_order() {
+        let mut state = InputState::new();
+        let events = state.apply([
+            InputMessage::Operation(Operation::MouseMove(MousePosition { x: 120, y: 240 })),
+            InputMessage::Operation(Operation::MouseButtonPressed(MouseButton::Left)),
+            InputMessage::Operation(Operation::MouseButtonReleased(MouseButton::Left)),
+        ]);
+        assert_eq!(events.len(), 3);
     }
 }

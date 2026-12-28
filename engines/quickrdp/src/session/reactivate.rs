@@ -72,8 +72,10 @@ impl Session {
                 pointer_software_rendering,
                 static_channel_chunk_size,
                 refresh_rect_support,
+                suppress_output_support,
                 ..
             } => {
+                self.suppress_output_support = suppress_output_support;
                 let (width, height) = (desktop_size.width, desktop_size.height);
                 ensure!(
                     u64::from(width) * u64::from(height) <= 64 * 1024 * 1024,
@@ -90,7 +92,11 @@ impl Session {
                     ),
                     "远程桌面重新激活失败"
                 );
-                self.image = DecodedImage::new(PixelFormat::BgrX32, width, height);
+                #[cfg(target_os = "android")]
+                let pixel_format = PixelFormat::RgbX32;
+                #[cfg(not(target_os = "android"))]
+                let pixel_format = PixelFormat::BgrX32;
+                self.image = DecodedImage::new(pixel_format, width, height);
                 self.display.reset((width, height));
                 if let Some(layout) = seq.monitor_layout() {
                     self.display.monitors(&layout.monitors, (width, height));

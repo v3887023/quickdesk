@@ -19,23 +19,39 @@
 //! - [`app`]：窗口模式（winit + softbuffer）。
 //! - [`screenshot`]：无窗口截图模式（用于验证与调试）。
 
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(not(target_os = "android"))]
 pub mod app;
 pub mod audio;
 pub mod channels;
+#[cfg(not(target_os = "android"))]
 pub mod cli;
 pub mod clipboard;
 pub mod connection;
+#[cfg(not(target_os = "android"))]
 pub mod display;
 pub mod egfx;
+#[cfg(not(target_os = "android"))]
 pub mod font;
 pub mod framebuffer;
 mod health;
+#[cfg(not(target_os = "android"))]
 pub mod hotkeys;
 pub mod input;
 pub mod resample;
 pub mod screens;
+#[cfg(not(target_os = "android"))]
 pub mod screenshot;
 pub mod session;
+#[cfg(not(target_os = "android"))]
 pub mod sidecar;
+#[cfg(target_os = "android")]
+pub mod sidecar {
+    pub fn enabled() -> bool {
+        false
+    }
+}
+#[cfg(not(target_os = "android"))]
 pub mod tabbar;
 mod trust;

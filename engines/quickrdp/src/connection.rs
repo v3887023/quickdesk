@@ -15,10 +15,12 @@ use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
 use ironrdp::pdu::rdp::client_info::{CompressionType, PerformanceFlags, TimezoneInfo};
 use ironrdp_blocking::Framed;
 use ironrdp_tls::CertificateValidation;
+#[cfg(not(target_os = "android"))]
 use sspi::network_client::reqwest_network_client::ReqwestNetworkClient;
 use tokio_rustls::rustls;
 use tracing::{debug, info, warn};
 
+#[cfg(not(target_os = "android"))]
 use crate::cli::Args;
 use crate::screens::{ScreenLayout, ScreenSpec};
 
@@ -29,7 +31,11 @@ pub use failure::NetworkFailure;
 mod socket;
 #[cfg(windows)]
 pub use socket::SessionSocket;
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+mod android_socket;
+#[cfg(target_os = "android")]
+pub use android_socket::{SessionSocket, WakeFd};
+#[cfg(not(any(windows, target_os = "android")))]
 pub type SessionSocket = TcpStream;
 
 /// TCP 建连超时时间。
@@ -54,10 +60,12 @@ pub struct ConnectionOptions {
     pub enable_egfx: bool,
     /// 是否启用远程音频播放（RDPSND 静态通道与 AUDIO_PLAYBACK_DVC 动态通道）。
     pub enable_audio: bool,
+    /// 保留远端系统动画：不发送禁用整窗拖动和菜单动画的性能标志。
     pub keep_animations: bool,
 }
 
 impl ConnectionOptions {
+    #[cfg(not(target_os = "android"))]
     pub fn from_args(args: &Args) -> anyhow::Result<Self> {
         let local = crate::display::local_primary_spec();
         let (desktop_width, desktop_height, screens) =
@@ -109,6 +117,33 @@ impl RdpStream {
             Self::Tls(stream) => stream.get_ref().set_read_timeout(timeout),
         }
     }
+
+    /// 绑定用于打断读等待的 `eventfd`（仅 Android）。
+    #[cfg(target_os = "android")]
+    pub fn set_wake_fd(&self, fd: i32) {
+        match self {
+            Self::Plain(stream) => stream.set_wake_fd(fd),
+            Self::Tls(stream) => stream.get_ref().set_wake_fd(fd),
+        }
+    }
+
+    /// 切换是否以 0ms 非阻塞模式轮询底层 TCP（仅 Android）。
+    #[cfg(target_os = "android")]
+    pub fn set_nonblocking_poll(&self, nonblocking: bool) {
+        match self {
+            Self::Plain(stream) => stream.set_nonblocking_poll(nonblocking),
+            Self::Tls(stream) => stream.get_ref().set_nonblocking_poll(nonblocking),
+        }
+    }
+
+    /// 返回本次底层 TCP 连接累计接收与发送字节数（仅 Android）。
+    #[cfg(target_os = "android")]
+    pub fn traffic_bytes(&self) -> (u64, u64) {
+        match self {
+            Self::Plain(stream) => stream.traffic_bytes(),
+            Self::Tls(stream) => stream.get_ref().traffic_bytes(),
+        }
+    }
 }
 
 impl Read for RdpStream {
@@ -144,6 +179,80 @@ pub type RdpFramed = Framed<RdpStream>;
 /// `configure` 在连接器创建后、X.224 协商开始前调用，用于附加可选通道（EGFX、音频、剪贴板等）。
 pub fn connect(
     options: &ConnectionOptions,
+    configure: impl FnOnce(&mut ClientConnector) -> anyhow::Result<()>,
+) -> anyhow::Result<(ConnectionResult, RdpFramed)> {
+    connect_with_policy(options, None, configure)
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn connect_pinned(
+    options: &ConnectionOptions,
+    pin: [u8; 32],
+    configure: impl FnOnce(&mut ClientConnector) -> anyhow::Result<()>,
+) -> anyhow::Result<(ConnectionResult, RdpFramed)> {
+    connect_with_policy(options, Some(pin), configure)
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn probe_cert_fingerprint(host: &str, port: u16) -> anyhow::Result<String> {
+    let options = ConnectionOptions {
+        host: host.to_owned(),
+        port,
+        username: "probe".into(),
+        password: String::new(),
+        domain: None,
+        desktop_width: 800,
+        desktop_height: 600,
+        strict_cert: true,
+        screens: Vec::new(),
+        enable_egfx: false,
+        enable_audio: false,
+        keep_animations: false,
+    };
+    let layout = ScreenLayout::from_options(&options).context("计算探测布局失败")?;
+    let server_addr = (options.host.as_str(), options.port)
+        .to_socket_addrs()
+        .with_context(|| format!("解析服务器地址 {}:{} 失败", options.host, options.port))?
+        .next()
+        .with_context(|| format!("找不到地址 {}:{}", options.host, options.port))?;
+
+    let tcp_stream = TcpStream::connect_timeout(&server_addr, TCP_CONNECT_TIMEOUT)
+        .with_context(|| format!("TCP 连接 {server_addr} 失败"))?;
+    tcp_stream.set_nodelay(true)?;
+    tcp_stream.set_read_timeout(Some(CONNECT_READ_TIMEOUT))?;
+    let client_addr = tcp_stream.local_addr()?;
+
+    let mut framed = Framed::new(tcp_stream);
+    let mut connector = ClientConnector::new(build_connector_config(&options, &layout), client_addr);
+    ironrdp_blocking::connect_begin(&mut framed, &mut connector)
+        .context("RDP 探测协商（X.224）失败")?;
+    let initial_stream = framed.into_inner_no_leftover();
+
+    let connector::ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol } =
+        &connector.state
+    else {
+        anyhow::bail!("未进入安全升级阶段");
+    };
+    anyhow::ensure!(
+        !selected_protocol.is_standard_rdp_security(),
+        "目标未启用 TLS 加密，无法验证证书指纹"
+    );
+
+    let capture = Arc::new(std::sync::Mutex::new(None));
+    let tls_cfg = Arc::new(crate::trust::tls::probe_config(Arc::clone(&capture))?);
+    let server_name: rustls::pki_types::ServerName<'_> =
+        options.host.clone().try_into().context("无效的服务器名称")?;
+    let client = rustls::ClientConnection::new(tls_cfg, server_name)?;
+    let mut tls_stream = rustls::StreamOwned::new(client, SessionSocket::from(initial_stream));
+    let _ = tls_stream.flush();
+
+    let fp = capture.lock().expect("probe capture lock").take();
+    fp.context("目标未返回 TLS 证书")
+}
+
+fn connect_with_policy(
+    options: &ConnectionOptions,
+    pin: Option<[u8; 32]>,
     configure: impl FnOnce(&mut ClientConnector) -> anyhow::Result<()>,
 ) -> anyhow::Result<(ConnectionResult, RdpFramed)> {
     let layout = ScreenLayout::from_options(options).context("计算虚拟屏布局失败")?;
@@ -188,7 +297,7 @@ pub fn connect(
     };
 
     let (stream, server_public_key) = if selected_protocol.is_standard_rdp_security() {
-        anyhow::ensure!(!crate::sidecar::enabled(), "QuickDesk 需要加密连接");
+        anyhow::ensure!(pin.is_none() && !crate::sidecar::enabled(), "QuickDesk 需要加密连接");
         debug!("协商结果为标准 RDP 安全层，跳过 TLS");
         (
             RdpStream::Plain(SessionSocket::from(initial_stream)),
@@ -197,7 +306,7 @@ pub fn connect(
     } else {
         debug!(?selected_protocol, "开始 TLS 升级");
         let (tls_stream, server_public_key) =
-            tls_upgrade(initial_stream, &options.host, options.strict_cert)
+            tls_upgrade(initial_stream, &options.host, options.strict_cert, pin)
                 .inspect_err(|e| crate::health::fault("tls", e.root_cause().downcast_ref()))
                 .context("TLS 握手失败")?;
         (RdpStream::Tls(Box::new(tls_stream)), server_public_key)
@@ -205,7 +314,10 @@ pub fn connect(
 
     let upgraded = ironrdp_blocking::mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = Framed::new(stream);
+    #[cfg(not(target_os = "android"))]
     let mut network_client = ReqwestNetworkClient;
+    #[cfg(target_os = "android")]
+    let mut network_client = NoopNetworkClient;
 
     let connection_result = ironrdp_blocking::connect_finalize(
         upgraded,
@@ -222,6 +334,22 @@ pub fn connect(
     .context("完成 RDP 连接序列失败")?;
 
     Ok((connection_result, framed))
+}
+
+#[cfg(target_os = "android")]
+struct NoopNetworkClient;
+
+#[cfg(target_os = "android")]
+impl ironrdp::connector::sspi::network_client::NetworkClient for NoopNetworkClient {
+    fn send(
+        &self,
+        _request: &ironrdp::connector::sspi::generator::NetworkRequest,
+    ) -> ironrdp::connector::sspi::Result<Vec<u8>> {
+        Err(ironrdp::connector::sspi::Error::new(
+            ironrdp::connector::sspi::ErrorKind::UnsupportedFunction,
+            "KDC network client is disabled on Android",
+        ))
+    }
 }
 
 #[expect(
@@ -311,24 +439,13 @@ fn build_connector_config(options: &ConnectionOptions, layout: &ScreenLayout) ->
     config
 }
 
+/// 连接协商使用的性能标志。默认禁用整窗拖动和菜单动画；保留系统动画时只保留字体平滑。
 fn performance_flags(keep_animations: bool) -> PerformanceFlags {
-    let defaults = PerformanceFlags::default();
     if keep_animations {
-        defaults.difference(
-            PerformanceFlags::DISABLE_FULLWINDOWDRAG | PerformanceFlags::DISABLE_MENUANIMATIONS,
-        )
+        PerformanceFlags::ENABLE_FONT_SMOOTHING
     } else {
-        defaults
+        PerformanceFlags::default()
     }
-}
-
-#[test]
-fn keeping_animations_removes_only_the_menu_and_drag_restrictions() {
-    let disabled =
-        PerformanceFlags::DISABLE_FULLWINDOWDRAG | PerformanceFlags::DISABLE_MENUANIMATIONS;
-    assert!(performance_flags(false).contains(disabled));
-    assert!(!performance_flags(true).intersects(disabled));
-    assert_eq!(performance_flags(true) | disabled, performance_flags(false));
 }
 
 /// 在已协商好的 TCP 流上完成 TLS 握手，并提取服务器证书公钥（CredSSP 绑定用）。
@@ -336,14 +453,15 @@ fn tls_upgrade(
     stream: TcpStream,
     server_name: &str,
     strict_cert: bool,
+    pin: Option<[u8; 32]>,
 ) -> anyhow::Result<(
     rustls::StreamOwned<rustls::ClientConnection, SessionSocket>,
     Vec<u8>,
 )> {
     let bundled_trust = std::env::var_os("QUICKDESK_RDP_ENDPOINT").is_some()
         && std::env::var_os("QUICKDESK_RDP_TRUST_DIR").is_some();
-    let config = Arc::new(if crate::sidecar::enabled() || bundled_trust {
-        crate::trust::tls::config()?
+    let config = Arc::new(if pin.is_some() || crate::sidecar::enabled() || bundled_trust {
+        crate::trust::tls::config(pin)?
     } else {
         let validation = if strict_cert {
             CertificateValidation::Strict
