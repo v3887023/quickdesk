@@ -167,40 +167,57 @@ public:
             return false;
         }
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
-        for (UINT ai = 0;; ++ai) {
-            ComPtr<IDXGIAdapter1> ad;
-            if (factory->EnumAdapters1(ai, &ad) == DXGI_ERROR_NOT_FOUND)
-                break;
-            for (UINT oi = 0;; ++oi) {
-                ComPtr<IDXGIOutput> out;
-                if (ad->EnumOutputs(oi, &out) == DXGI_ERROR_NOT_FOUND)
+        for (int pass = 0; pass < 2 && !dup_; ++pass) {
+            for (UINT ai = 0;; ++ai) {
+                ComPtr<IDXGIAdapter1> ad;
+                if (factory->EnumAdapters1(ai, &ad) == DXGI_ERROR_NOT_FOUND)
                     break;
-                DXGI_OUTPUT_DESC od{};
-                if (FAILED(out->GetDesc(&od)) || !od.AttachedToDesktop)
-                    continue;
-                ComPtr<ID3D11Device> dev;
-                ComPtr<ID3D11DeviceContext> ctx;
-                ComPtr<IDXGIOutput1> out1;
-                D3D_FEATURE_LEVEL level{};
-                if (FAILED(D3D11CreateDevice(ad.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, nullptr, 0,
-                                             D3D11_SDK_VERSION, &dev, &level, &ctx)) ||
-                    FAILED(out.As(&out1)))
-                    continue;
-                ComPtr<IDXGIOutputDuplication> dup;
-                if (SUCCEEDED(out1->DuplicateOutput(dev.Get(), &dup)) && dup) {
-                    device_ = dev;
-                    ctx_ = ctx;
-                    output1_ = out1;
-                    dup_ = dup;
-                    originX_ = od.DesktopCoordinates.left;
-                    originY_ = od.DesktopCoordinates.top;
-                    width_ = UINT(od.DesktopCoordinates.right - od.DesktopCoordinates.left) & ~1u;
-                    height_ = UINT(od.DesktopCoordinates.bottom - od.DesktopCoordinates.top) & ~1u;
-                    break;
+                for (UINT oi = 0;; ++oi) {
+                    ComPtr<IDXGIOutput> out;
+                    if (ad->EnumOutputs(oi, &out) == DXGI_ERROR_NOT_FOUND)
+                        break;
+                    DXGI_OUTPUT_DESC od{};
+                    if (FAILED(out->GetDesc(&od)) || !od.AttachedToDesktop)
+                        continue;
+                    bool isPrimary = od.DesktopCoordinates.left == 0 && od.DesktopCoordinates.top == 0;
+                    if (pass == 0 && !isPrimary)
+                        continue;
+                    ComPtr<ID3D11Device> dev;
+                    ComPtr<ID3D11DeviceContext> ctx;
+                    ComPtr<IDXGIOutput1> out1;
+                    D3D_FEATURE_LEVEL level{};
+                    if (FAILED(D3D11CreateDevice(ad.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, nullptr, 0,
+                                                 D3D11_SDK_VERSION, &dev, &level, &ctx)) ||
+                        FAILED(out.As(&out1)))
+                        continue;
+                    ComPtr<IDXGIOutputDuplication> dup;
+                    for (int retry = 0; retry < 3; ++retry) {
+                        HRESULT dhr = out1->DuplicateOutput(dev.Get(), &dup);
+                        if (SUCCEEDED(dhr) && dup)
+                            break;
+                        dup.Reset();
+                        if (dhr == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE || dhr == E_ACCESSDENIED ||
+                            dhr == DXGI_ERROR_ACCESS_LOST) {
+                            Sleep(80);
+                            continue;
+                        }
+                        break;
+                    }
+                    if (dup) {
+                        device_ = dev;
+                        ctx_ = ctx;
+                        output1_ = out1;
+                        dup_ = dup;
+                        originX_ = od.DesktopCoordinates.left;
+                        originY_ = od.DesktopCoordinates.top;
+                        width_ = UINT(od.DesktopCoordinates.right - od.DesktopCoordinates.left) & ~1u;
+                        height_ = UINT(od.DesktopCoordinates.bottom - od.DesktopCoordinates.top) & ~1u;
+                        break;
+                    }
                 }
+                if (dup_)
+                    break;
             }
-            if (dup_)
-                break;
         }
 
         if (!dup_) {

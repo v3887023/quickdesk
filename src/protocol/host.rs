@@ -631,6 +631,7 @@ async fn handle_peer_stream_direct(
     }
     #[cfg(windows)]
     if pf.host == MAC_HOST {
+        let requested_size = parse_requested_size(&login.my_platform);
         return tokio::select! {
             _ = cancel.cancelled() => Ok(()),
             result = crate::win_quickview_host::handle_session(
@@ -639,6 +640,7 @@ async fn handle_peer_stream_direct(
                 client_label,
                 pf.port,
                 is_lan_direct,
+                requested_size,
                 callbacks,
                 span,
                 cancel.clone(),
@@ -749,6 +751,19 @@ async fn handle_peer_stream_direct(
     Ok(())
 }
 
+pub(crate) fn parse_requested_size(platform: &str) -> Option<(u32, u32)> {
+    for seg in platform.split(';').skip(1) {
+        if let Some((ws, hs)) = seg.trim().split_once('x') {
+            if let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>()) {
+                if (640..=7680).contains(&w) && (480..=4320).contains(&h) {
+                    return Some((w & !1, h & !1));
+                }
+            }
+        }
+    }
+    None
+}
+
 pub(crate) async fn send_login_error(stream: &mut FramedPeerStream, msg: &str) -> Result<()> {
     stream
         .send_proto(&Message {
@@ -801,5 +816,23 @@ pub fn make_host_runtime_state(
         fallback_password,
         trusted_clients,
         active_pair_code: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_requested_size;
+
+    #[test]
+    fn parse_requested_size_validates_and_rounds_even() {
+        assert_eq!(parse_requested_size("Windows"), None);
+        assert_eq!(parse_requested_size("Windows;2560x1440"), Some((2560, 1440)));
+        assert_eq!(parse_requested_size("Windows;2561x1441"), Some((2560, 1440)));
+        assert_eq!(parse_requested_size("Windows;320x240"), None);
+        assert_eq!(parse_requested_size("Windows;9000x1440"), None);
+        assert_eq!(
+            parse_requested_size("Windows;foo;1920x1080"),
+            Some((1920, 1080))
+        );
     }
 }

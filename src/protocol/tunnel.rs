@@ -714,12 +714,22 @@ pub async fn connect_port_forward(
     Ok((tcp, leftover, mode))
 }
 
+fn format_client_platform(req_size: Option<(u32, u32)>) -> String {
+    if let Some((w, h)) = req_size {
+        if (640..=7680).contains(&w) && (480..=4320).contains(&h) {
+            return format!("Windows;{}x{}", w & !1, h & !1);
+        }
+    }
+    "Windows".to_string()
+}
+
 async fn try_lan_direct_mac(
     span: &crate::diagnostics::Span,
     my_id: &str,
     peer_id: &str,
     auth: &PeerAuth,
     bitrate_kbps: i32,
+    req_size: Option<(u32, u32)>,
 ) -> Option<FramedPeerStream> {
     let peer_pk = expected_peer_key(auth)?;
     let udp = UdpSocket::bind("0.0.0.0:0").await.ok()?;
@@ -769,9 +779,17 @@ async fn try_lan_direct_mac(
     let stream = handshake_encrypted_peer(span, FramedPeerStream::new(tcp), peer_id, peer_pk, None)
         .await
         .ok()?;
-    authenticate_forward(span, stream, my_id, peer_id, auth, (MAC_HOST, bitrate_kbps))
-        .await
-        .ok()
+    authenticate_forward(
+        span,
+        stream,
+        my_id,
+        peer_id,
+        auth,
+        (MAC_HOST, bitrate_kbps),
+        req_size,
+    )
+    .await
+    .ok()
 }
 
 pub async fn login_mac_stream(
@@ -781,21 +799,25 @@ pub async fn login_mac_stream(
     peer_id: &str,
     auth: &PeerAuth,
     bitrate_kbps: i32,
+    req_size: Option<(u32, u32)>,
     force_relay: bool,
 ) -> Result<(FramedPeerStream, &'static str)> {
     if !force_relay {
-        if let Some(stream) = try_lan_direct_mac(span, my_id, peer_id, auth, bitrate_kbps).await {
+        if let Some(stream) =
+            try_lan_direct_mac(span, my_id, peer_id, auth, bitrate_kbps, req_size).await
+        {
             span.mark("lan_direct_ready");
             return Ok((stream, "局域网直连"));
         }
     }
-    login_forward(
+    login_forward_with_size(
         span,
         server,
         my_id,
         peer_id,
         auth,
         (MAC_HOST, bitrate_kbps),
+        req_size,
         force_relay,
     )
     .await
@@ -815,7 +837,7 @@ pub(crate) async fn login_shared_desktop(
     // Once LoginRequest can reach the host, it may show the consent prompt.
     // Keep login and invitation handling outside the retry.
     let stream =
-        authenticate_forward(span, stream, my_id, peer_id, auth, (SHARE_HOST, 0)).await?;
+        authenticate_forward(span, stream, my_id, peer_id, auth, (SHARE_HOST, 0), None).await?;
     Ok((stream, mode))
 }
 
@@ -854,11 +876,42 @@ pub(crate) async fn login_forward(
     (remote_host, remote_port): (&str, i32),
     force_relay: bool,
 ) -> Result<(FramedPeerStream, &'static str)> {
+    login_forward_with_size(
+        span,
+        server,
+        my_id,
+        peer_id,
+        auth,
+        (remote_host, remote_port),
+        None,
+        force_relay,
+    )
+    .await
+}
+
+async fn login_forward_with_size(
+    span: &crate::diagnostics::Span,
+    server: &ServerConfig,
+    my_id: &str,
+    peer_id: &str,
+    auth: &PeerAuth,
+    (remote_host, remote_port): (&str, i32),
+    req_size: Option<(u32, u32)>,
+    force_relay: bool,
+) -> Result<(FramedPeerStream, &'static str)> {
     let (stream, _, mode) =
         establish_encrypted_peer(span, server, peer_id, force_relay, expected_peer_key(auth))
             .await?;
-    let stream = authenticate_forward(span, stream, my_id, peer_id, auth, (remote_host, remote_port))
-        .await?;
+    let stream = authenticate_forward(
+        span,
+        stream,
+        my_id,
+        peer_id,
+        auth,
+        (remote_host, remote_port),
+        req_size,
+    )
+    .await?;
     Ok((stream, mode))
 }
 
@@ -869,6 +922,7 @@ async fn authenticate_forward(
     peer_id: &str,
     auth: &PeerAuth,
     (remote_host, remote_port): (&str, i32),
+    req_size: Option<(u32, u32)>,
 ) -> Result<FramedPeerStream> {
     span.mark("authenticate");
 
@@ -919,7 +973,7 @@ async fn authenticate_forward(
                     })),
                     session_id: rand::random(),
                     version: "1.5.5".to_string(),
-                    my_platform: "Windows".to_string(),
+                    my_platform: format_client_platform(req_size),
                     hwid: hwid_bytes,
                 };
                 stream
@@ -1152,6 +1206,21 @@ mod tests {
         .await;
         assert!(result.is_err());
         assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn format_client_platform_encodes_valid_even_dimensions() {
+        assert_eq!(format_client_platform(None), "Windows");
+        assert_eq!(
+            format_client_platform(Some((2560, 1440))),
+            "Windows;2560x1440"
+        );
+        assert_eq!(
+            format_client_platform(Some((2561, 1441))),
+            "Windows;2560x1440"
+        );
+        assert_eq!(format_client_platform(Some((320, 240))), "Windows");
+        assert_eq!(format_client_platform(Some((9000, 1440))), "Windows");
     }
 
     #[test]

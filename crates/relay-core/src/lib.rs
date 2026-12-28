@@ -84,6 +84,7 @@ mod win_quickview_host {
         _client_label: String,
         _requested_bitrate_kbps: i32,
         _is_lan_direct: bool,
+        _requested_size: Option<(u32, u32)>,
         _callbacks: &HostCallbacks,
         _span: &Span,
         _cancel: tokio_util::sync::CancellationToken,

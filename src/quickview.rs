@@ -126,6 +126,47 @@ pub async fn run(
     run_lan_ssh(d, notify, span).await
 }
 
+#[cfg(feature = "tauri-workspace")]
+fn preferred_display_size(panel_hwnd: Option<isize>) -> Option<(u32, u32)> {
+    use std::mem::size_of;
+    use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, DEVMODEW,
+        ENUM_CURRENT_SETTINGS, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+        MONITOR_DEFAULTTOPRIMARY,
+    };
+
+    unsafe {
+        let hmon = match panel_hwnd.filter(|&h| h != 0) {
+            Some(h) => MonitorFromWindow(h as HWND, MONITOR_DEFAULTTONEAREST),
+            None => MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
+        };
+        if hmon.is_null() {
+            return None;
+        }
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(hmon, &mut info.monitorInfo as *mut MONITORINFO) == 0 {
+            return None;
+        }
+        let mut dm: DEVMODEW = std::mem::zeroed();
+        dm.dmSize = size_of::<DEVMODEW>() as u16;
+        if EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) == 0 {
+            return None;
+        }
+        if (640..=7680).contains(&dm.dmPelsWidth) && (480..=4320).contains(&dm.dmPelsHeight) {
+            Some((dm.dmPelsWidth & !1, dm.dmPelsHeight & !1))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(feature = "tauri-workspace"))]
+fn preferred_display_size(_panel_hwnd: Option<isize>) -> Option<(u32, u32)> {
+    None
+}
+
 async fn run_relay(
     cfg: &AppConfig,
     d: &DeviceConfig,
@@ -170,6 +211,12 @@ async fn run_relay(
         if cancel.is_cancelled() {
             return Ok(());
         }
+        #[cfg(feature = "tauri-workspace")]
+        let panel_hwnd = view.as_ref().and_then(|v| v.primary_panel().ok());
+        #[cfg(not(feature = "tauri-workspace"))]
+        let panel_hwnd: Option<isize> = None;
+        let req_size = preferred_display_size(panel_hwnd);
+
         let (peer_stream, mode_label) = match login_mac_stream(
             span,
             &cfg.server,
@@ -177,6 +224,7 @@ async fn run_relay(
             d.peer_id.trim(),
             &auth,
             0,
+            req_size,
             d.force_relay,
         )
         .await
