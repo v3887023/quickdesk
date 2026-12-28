@@ -12,6 +12,7 @@ export interface WorkspaceTab {
   closable: boolean;
   offline?: boolean;
   quickView?: boolean;
+  isMac?: boolean;
   cursorStyle?: number;
 }
 

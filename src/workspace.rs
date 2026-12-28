@@ -46,6 +46,8 @@ enum Message {
         fullscreen: bool,
         #[cfg(all(windows, feature = "tauri-workspace"))]
         quick_view: bool,
+        #[cfg(all(windows, feature = "tauri-workspace"))]
+        is_mac: bool,
     },
     Ready {
         key: String,
@@ -185,16 +187,21 @@ impl SessionViews {
     }
 
     pub async fn open(device: &str, title: &str, screens: u8, fullscreen: bool) -> Result<Self> {
-        Self::open_inner(device, title, screens, fullscreen, false).await
+        Self::open_inner(device, title, screens, fullscreen, false, false).await
+    }
+
+    #[cfg(all(windows, feature = "tauri-workspace"))]
+    pub async fn open_quickview(device: &str, title: &str, is_mac: bool) -> Result<Self> {
+        anyhow::ensure!(
+            tauri_active(),
+            "QuickView 标签需要支持嵌入的工作区"
+        );
+        Self::open_inner(device, title, 1, false, true, is_mac).await
     }
 
     #[cfg(all(windows, feature = "tauri-workspace"))]
     pub async fn open_mac(device: &str, title: &str) -> Result<Self> {
-        anyhow::ensure!(
-            tauri_active(),
-            "Mac 标签需要支持嵌入的工作区"
-        );
-        Self::open_inner(device, title, 1, false, true).await
+        Self::open_quickview(device, title, true).await
     }
 
     #[cfg(all(windows, feature = "tauri-workspace"))]
@@ -208,6 +215,7 @@ impl SessionViews {
         screens: u8,
         fullscreen: bool,
         _quick_view: bool,
+        _is_mac: bool,
     ) -> Result<Self> {
         let key = Uuid::new_v4().to_string();
         let (events, rx) = mpsc::unbounded_channel();
@@ -222,6 +230,8 @@ impl SessionViews {
             fullscreen,
             #[cfg(all(windows, feature = "tauri-workspace"))]
             quick_view: _quick_view,
+            #[cfg(all(windows, feature = "tauri-workspace"))]
+            is_mac: _is_mac,
         };
         send(Request::Open {
             device: device.into(),

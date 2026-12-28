@@ -72,12 +72,22 @@ class H264Encoder {
                 D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{};
                 ov.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
                 if (SUCCEEDED(videoDev_->CreateVideoProcessorOutputView(nv12Tex_.Get(), vpEnum_.Get(), &ov, &vpOut_))) {
-                    D3D11_VIDEO_PROCESSOR_COLOR_SPACE csIn{}, csOut{};
-                    csIn.RGB_Range = 0;
-                    csOut.YCbCr_Matrix = 1; // BT.709
-                    csOut.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
-                    videoCtx_->VideoProcessorSetStreamColorSpace(vp_.Get(), 0, &csIn);
-                    videoCtx_->VideoProcessorSetOutputColorSpace(vp_.Get(), &csOut);
+                    videoCtx_->VideoProcessorSetStreamAutoProcessingMode(vp_.Get(), 0, FALSE);
+                    ComPtr<ID3D11VideoContext1> videoCtx1;
+                    if (SUCCEEDED(videoCtx_.As(&videoCtx1)) && videoCtx1) {
+                        videoCtx1->VideoProcessorSetStreamColorSpace1(
+                            vp_.Get(), 0, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+                        videoCtx1->VideoProcessorSetOutputColorSpace1(
+                            vp_.Get(), DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+                    } else {
+                        D3D11_VIDEO_PROCESSOR_COLOR_SPACE csIn{}, csOut{};
+                        csIn.RGB_Range = 0;
+                        csIn.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+                        csOut.YCbCr_Matrix = 1; // BT.709
+                        csOut.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+                        videoCtx_->VideoProcessorSetStreamColorSpace(vp_.Get(), 0, &csIn);
+                        videoCtx_->VideoProcessorSetOutputColorSpace(vp_.Get(), &csOut);
+                    }
                 }
             }
         }
@@ -219,6 +229,10 @@ class H264Encoder {
         outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
         outType->SetUINT32(MF_MT_AVG_BITRATE, UINT32(bitrateKbps_ * 1000));
         outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        outType->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+        outType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+        outType->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+        outType->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
         MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, width_, height_);
         MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, 60, 1);
         MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
@@ -235,6 +249,10 @@ class H264Encoder {
         inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
         inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
         inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        inType->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+        inType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+        inType->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+        inType->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
         MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, width_, height_);
         MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, 60, 1);
         MFSetAttributeRatio(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);

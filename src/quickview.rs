@@ -156,7 +156,7 @@ async fn run_relay(
     span.mark("relay_mac_connect");
     #[cfg(feature = "tauri-workspace")]
     let mut view = if workspace::tauri_active() {
-        Some(SessionViews::open_mac(&d.id, &d.name).await?)
+        Some(SessionViews::open_quickview(&d.id, &d.name, d.os == "macos").await?)
     } else {
         None
     };
@@ -346,7 +346,7 @@ async fn run_lan_ssh(d: &DeviceConfig, notify: &Notify, span: &crate::diagnostic
     );
     #[cfg(feature = "tauri-workspace")]
     let mut view = if workspace::tauri_active() {
-        Some(SessionViews::open_mac(&d.id, &d.name).await?)
+        Some(SessionViews::open_quickview(&d.id, &d.name, d.os == "macos").await?)
     } else {
         None
     };

@@ -64,7 +64,7 @@ impl Lab {
                     json!({
                         "index": index, "title": session.title(index), "device": session.name,
                         "screen": session.screen(index).unwrap() + 1,
-                        "quickView": session.quick_view, "cursorStyle": session.cursor_style,
+                        "quickView": session.quick_view, "isMac": session.is_mac, "cursorStyle": session.cursor_style,
                         "offline": session.retry.is_some(),"start": false, "closable": session.screens.len() == 1
                     })
                 } else {

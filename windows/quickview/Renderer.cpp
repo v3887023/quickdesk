@@ -270,7 +270,7 @@ void draw(bool fresh, bool capture) {
     ctx->VSSetShader(vs.Get(), nullptr, 0);
     ctx->PSSetShader(ps.Get(), nullptr, 0);
     SharpParams sp{1.0f / float(width), 1.0f / float(height),
-                   (UINT(viewport.Width) != width || UINT(viewport.Height) != height) ? 0.35f : 0.0f, 0.0f};
+                   (UINT(viewport.Width) != width || UINT(viewport.Height) != height) ? 0.22f : 0.0f, 0.0f};
     ctx->UpdateSubresource(sharpParams.Get(), 0, nullptr, &sp, 0, 0);
     ctx->PSSetConstantBuffers(0, 1, sharpParams.GetAddressOf());
     ctx->PSSetSamplers(0, 1, linear.GetAddressOf());

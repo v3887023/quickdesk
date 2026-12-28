@@ -17,6 +17,7 @@ pub(super) struct Session {
     pub screens: Vec<Id>,
     pub layout: String,
     pub quick_view: bool,
+    pub is_mac: bool,
     pub cursor_style: u8,
     pub transfers: Transfers,
     pub pending: bool,
@@ -41,6 +42,7 @@ impl Session {
             screens,
             fullscreen,
             quick_view,
+            is_mac,
         } = message
         else {
             anyhow::bail!("工作区需要打开消息")
@@ -63,6 +65,7 @@ impl Session {
             screens: (0..screens).map(|_| fresh()).collect(),
             layout: String::new(),
             quick_view,
+            is_mac,
             cursor_style: 0,
             transfers: Transfers::default(),
             pending: false,

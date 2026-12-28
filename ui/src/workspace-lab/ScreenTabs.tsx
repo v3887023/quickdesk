@@ -75,7 +75,7 @@ export function ScreenTabs({ state, send, openMenu }: Props & { openMenu: (ancho
     <div className="lab-rail">
       <div className="top-nav lab-tabs" role="tablist" aria-label="远程屏幕" ref={list}
         onWheel={e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) scroll(Math.sign(e.deltaY)); }}>
-        {state.tabs.map(({ index, title, device, screen, start: blank, closable, offline, quickView }, pos) => {
+        {state.tabs.map(({ index, title, device, screen, start: blank, closable, offline, quickView, isMac }, pos) => {
           const closeLabel = blank ? "关闭新标签页" : "断开 " + device;
           const hint = state.dropSlot != null ? "松开插入 · Esc 取消" : "拖出拆窗 · 拖入合并 · Esc 取消";
           return <div key={index} className="lab-slot" role="presentation"
@@ -89,7 +89,7 @@ export function ScreenTabs({ state, send, openMenu }: Props & { openMenu: (ancho
             {pos === state.tabs.length - 1 && state.dropSlot === pos + 1 && <span className="lab-insert end" />}
             <button type="button" role="tab" aria-selected={state.active === index} aria-label={title}
               className={"top-nav-btn" + (state.active === index ? " active" : "") + (index === dragged ? " moving" : "")}
-              title={title + (quickView ? " · macOS QuickView" : "") + " · 拖动可排序或移至其他窗口"}
+              title={title + (quickView ? (isMac ? " · macOS QuickView" : " · Windows QuickView") : "") + " · 拖动可排序或移至其他窗口"}
               onPointerDown={e => {
                 if (e.button !== 0) return;
                 setMoving(null);
@@ -100,7 +100,7 @@ export function ScreenTabs({ state, send, openMenu }: Props & { openMenu: (ancho
               onPointerUp={finish} onLostPointerCapture={clear} onPointerCancel={clear}
               onClick={e => { if (!e.detail) send("select", { index }); }}>
               <span className="lab-icon">{blank ? <LayoutGrid size={16} /> :
-                <>{quickView ? <MacIcon /> : <Monitor size={16} />}<span className={"nav-live-dot" + (offline ? " offline" : "")} /></>}</span>
+                <>{quickView && isMac ? <MacIcon /> : <Monitor size={16} />}<span className={"nav-live-dot" + (offline ? " offline" : "")} /></>}</span>
               <span className="lab-title">{dragged === index ? hint : blank ? "新标签页" : device}</span>
               {!blank && !closable && dragged !== index && <span className="lab-screen">屏幕 {screen}</span>}
             </button>
