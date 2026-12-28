@@ -3,11 +3,13 @@
 #include "Decoder.h"
 #include "LowDelay.h"
 #include <memory>
+#include <mutex>
 
 namespace quickview {
 using namespace std;
 
 SOCKET sock = INVALID_SOCKET;
+static mutex transmitLock;
 
 static bool receive(void *data, int n, bool handshake = false) {
     char *p = (char *)data;
@@ -38,6 +40,7 @@ static bool receive(void *data, int n, bool handshake = false) {
     return n == 0;
 }
 bool transmit(const char *p, int n) {
+    lock_guard<mutex> guard(transmitLock);
     while (n > 0 && !stopping) {
         int len = send(sock, p, n, 0);
         if (len <= 0)
@@ -113,6 +116,8 @@ void stream() {
                 data.resize(alen);
                 if (!receive(data.data(), int(alen)))
                     throw runtime_error("missing audio payload");
+                if (!probe)
+                    audioPlayer.push(data.data(), alen);
                 continue;
             }
             if (n & 0x40000000u) {
@@ -126,6 +131,20 @@ void stream() {
                     pointerStyle.pushInline(data.data(), clen);
                     if (window)
                         PostMessage(window, cursorUpdateMessage, 0, 0);
+                }
+                continue;
+            }
+            if (n & 0x20000000u) {
+                unsigned tlen = n & 0x1FFFFFFFu;
+                if (!tlen || tlen > 512 * 1024)
+                    throw runtime_error("invalid clipboard length");
+                data.resize(tlen);
+                if (!receive(data.data(), int(tlen)))
+                    throw runtime_error("missing clipboard payload");
+                if (!probe) {
+                    clipboardSync.pushFromMac(reinterpret_cast<const char *>(data.data()), tlen);
+                    if (window)
+                        PostMessage(window, clipboardUpdateMessage, 0, 0);
                 }
                 continue;
             }
@@ -182,6 +201,7 @@ void stream() {
             decoder->drain(Clock::now());
         }
         decoder.reset();
+        audioPlayer.stop();
         CoUninitialize();
         PostMessage(window, endMessage, 0, 0);
     } catch (const exception &e) {

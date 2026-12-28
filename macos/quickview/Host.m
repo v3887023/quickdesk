@@ -67,6 +67,8 @@ static NSStatusItem *item;
 - (void)applicationWillTerminate:(NSNotification *)note {
     [cursorTimer invalidate];
     cursorTimer = nil;
+    [clipboardTimer invalidate];
+    clipboardTimer = nil;
     stopMicrophone();
     releaseAll();
     if (fd >= 0)
@@ -85,7 +87,7 @@ int QDRunHost(int argc, char **argv) {
 int main(int argc, const char **argv) {
 #endif
     @autoreleasepool {
-        if (argc >= 3 && argc <= 9 && strcmp(argv[2], "desktop") == 0) {
+        if (argc >= 3 && argc <= 10 && strcmp(argv[2], "desktop") == 0) {
             for (int i = 3; i < argc; i++) {
                 if (strcmp(argv[i], "audio") == 0 && !audioEnabled)
                     audioEnabled = YES;

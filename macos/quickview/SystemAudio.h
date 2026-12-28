@@ -1,6 +1,8 @@
 // Negotiated audio messages use the high bit of the existing frame length.
 // Payload is interleaved 48 kHz stereo Float32 little-endian PCM.
 static void sendSystemAudio(CMSampleBufferRef sample) {
+    if (atomic_load(&audioMuted))
+        return;
     const AudioStreamBasicDescription *format = CMAudioFormatDescriptionGetStreamBasicDescription(
         CMSampleBufferGetFormatDescription(sample));
     const CMItemCount frames = CMSampleBufferGetNumSamples(sample);

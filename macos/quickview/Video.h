@@ -13,6 +13,8 @@ static BOOL showsCursorEnabled;
 static BOOL cursorStreamEnabled;
 static NSTimer *cursorTimer;
 static NSData *lastCursorShape;
+static NSTimer *clipboardTimer;
+static NSInteger lastObservedPasteboardCount;
 static int targetBitrateKbps;
 static os_unfair_lock streamWrite = OS_UNFAIR_LOCK_INIT;
 static VTCompressionSessionRef encoder;
@@ -119,6 +121,38 @@ static void startCursorStream(void) {
                                                           }
                                                       }
                                                     }];
+}
+static void startClipboardSync(void) {
+    if (!cursorStreamEnabled)
+        return;
+    lastObservedPasteboardCount = NSPasteboard.generalPasteboard.changeCount;
+    clipboardTimer = [NSTimer scheduledTimerWithTimeInterval:0.25
+                                                     repeats:YES
+                                                       block:^(NSTimer *timer) {
+                                                         @autoreleasepool {
+                                                             NSPasteboard *pb = NSPasteboard.generalPasteboard;
+                                                             NSInteger count = pb.changeCount;
+                                                             if (count == lastObservedPasteboardCount)
+                                                                 return;
+                                                             lastObservedPasteboardCount = count;
+                                                             if ((long)count == atomic_load(&lastInjectedPasteboardCount))
+                                                                 return;
+                                                             NSString *text = [pb stringForType:NSPasteboardTypeString];
+                                                             if (!text.length)
+                                                                 return;
+                                                             NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+                                                             if (!utf8.length || utf8.length > 512 * 1024)
+                                                                 return;
+                                                             NSMutableData *pkt =
+                                                                 [NSMutableData dataWithLength:16 + utf8.length];
+                                                             uint32_t header[4] = {
+                                                                 htonl(0x20000000u | (uint32_t)utf8.length), 0, 0, 0};
+                                                             memcpy(pkt.mutableBytes, header, 16);
+                                                             memcpy((uint8_t *)pkt.mutableBytes + 16, utf8.bytes,
+                                                                    utf8.length);
+                                                             writeAll(pkt.bytes, pkt.length);
+                                                         }
+                                                       }];
 }
 static void output(void *ctx, void *stamp, OSStatus err, VTEncodeInfoFlags flags, CMSampleBufferRef sb) {
     @autoreleasepool {
@@ -334,6 +368,7 @@ static void startVideo(void) {
                                      if (!writeAll(wh, 8))
                                          return;
                                      startCursorStream();
+                                     startClipboardSync();
                                      SCStreamConfiguration *cfg = [SCStreamConfiguration new];
                                      cfg.width = width;
                                      cfg.height = height;

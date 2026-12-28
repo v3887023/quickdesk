@@ -14,7 +14,11 @@ static ComPtr<ID3D11ShaderResourceView> yView, uvView;
 static ComPtr<ID3D11VertexShader> vs;
 static ComPtr<ID3D11PixelShader> ps;
 static ComPtr<ID3D11SamplerState> linear;
+static ComPtr<ID3D11Buffer> sharpParams;
 static ComPtr<ID3D11RenderTargetView> target;
+struct SharpParams {
+    float texelX, texelY, strength, pad;
+};
 static UINT screenW, screenH;
 bool hasImage = false;
 D3D11_VIEWPORT viewport{};
@@ -56,8 +60,21 @@ Vertex mainVS(uint n:SV_VertexID){
 Texture2D<float> Y:register(t0);
 Texture2D<float2> UV:register(t1);
 SamplerState S:register(s0);
+cbuffer Sharp:register(b0){ float2 texel; float strength; float _pad; };
 float4 mainPS(Vertex v):SV_Target{
-    float y=(Y.Sample(S,v.uv)-16.0/255)*(255.0/219);
+    float yc=Y.Sample(S,v.uv);
+    if(strength>0.001){
+        float yn=Y.Sample(S,v.uv+float2(0,-texel.y));
+        float ys=Y.Sample(S,v.uv+float2(0,texel.y));
+        float yw=Y.Sample(S,v.uv+float2(-texel.x,0));
+        float ye=Y.Sample(S,v.uv+float2(texel.x,0));
+        float avg=0.25*(yn+ys+yw+ye);
+        float sharp=yc+strength*(yc-avg);
+        float lo=min(yc,min(min(yn,ys),min(yw,ye)));
+        float hi=max(yc,max(max(yn,ys),max(yw,ye)));
+        yc=clamp(sharp,lo,hi);
+    }
+    float y=(yc-16.0/255)*(255.0/219);
     float2 c=(UV.Sample(S,v.uv)-128.0/255)*(255.0/224);
     return float4(y+1.5748*c.y,y-0.187324*c.x-0.468124*c.y,y+1.8556*c.x,1);
 })";
@@ -118,6 +135,11 @@ void initGpu() {
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     sampler.MaxLOD = D3D11_FLOAT32_MAX;
     OK(gpu->CreateSamplerState(&sampler, &linear));
+    D3D11_BUFFER_DESC cb{};
+    cb.ByteWidth = sizeof(SharpParams);
+    cb.Usage = D3D11_USAGE_DEFAULT;
+    cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    OK(gpu->CreateBuffer(&cb, nullptr, &sharpParams));
 }
 
 static void saveBMP() {
@@ -247,6 +269,10 @@ void draw(bool fresh, bool capture) {
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->VSSetShader(vs.Get(), nullptr, 0);
     ctx->PSSetShader(ps.Get(), nullptr, 0);
+    SharpParams sp{1.0f / float(width), 1.0f / float(height),
+                   (UINT(viewport.Width) != width || UINT(viewport.Height) != height) ? 0.35f : 0.0f, 0.0f};
+    ctx->UpdateSubresource(sharpParams.Get(), 0, nullptr, &sp, 0, 0);
+    ctx->PSSetConstantBuffers(0, 1, sharpParams.GetAddressOf());
     ctx->PSSetSamplers(0, 1, linear.GetAddressOf());
     ID3D11ShaderResourceView *views[] = {yView.Get(), uvView.Get()};
     ctx->PSSetShaderResources(0, 2, views);

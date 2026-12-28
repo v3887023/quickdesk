@@ -138,6 +138,10 @@ static void run(HINSTANCE instance, int argc, wchar_t **argv) {
     }
     if (!window)
         throw runtime_error("CreateWindow failed");
+    if (!probe)
+        AddClipboardFormatListener(window);
+    if (workspace::owner)
+        ownerProcess = OpenProcess(SYNCHRONIZE, FALSE, workspace::owner);
     if (!embeddedCursor) {
         if (cursorFeed) pointerStyle.init(window,logFile,largePointer,windowsPointer);
         else pointerStyle.enableInline(window,logFile,largePointer,windowsPointer);
@@ -159,7 +163,15 @@ static void run(HINSTANCE instance, int argc, wchar_t **argv) {
         DispatchMessage(&msg);
     stopping = true;
     shutdown(sock, SD_BOTH);
+    if (sock != INVALID_SOCKET) {
+        closesocket(sock);
+        sock = INVALID_SOCKET;
+    }
     worker.join();
+    if (ownerProcess) {
+        CloseHandle(ownerProcess);
+        ownerProcess = nullptr;
+    }
     if (fineTimer)
         timeEndPeriod(1);
     report();

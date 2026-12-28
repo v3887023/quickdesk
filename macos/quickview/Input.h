@@ -4,6 +4,8 @@
 
 static atomic_bool capturePaused;
 static atomic_bool forceKeyframe;
+static atomic_bool audioMuted;
+static atomic_long lastInjectedPasteboardCount = -1;
 static void setLiveBitrateKbps(int kbps);
 // Physical US key positions. Windows Ctrl maps to Command, Win maps to Control.
 static int macKey(int vk) {
@@ -28,19 +30,35 @@ static int macKey(int vk) {
         return 36;
     case 16:
     case 160:
-    case 161:
         return 56;
+    case 161:
+        return 60;
     case 17:
     case 162:
-    case 163:
         return 55;
+    case 163:
+        return 54;
     case 18:
     case 164:
-    case 165:
         return 58;
+    case 165:
+        return 61;
+    case 20:
+        return 57;
     case 91:
-    case 92:
         return 59;
+    case 92:
+        return 62;
+    case 106:
+        return 67;
+    case 107:
+        return 69;
+    case 109:
+        return 78;
+    case 110:
+        return 65;
+    case 111:
+        return 75;
     case 27:
         return 53;
     case 32:
@@ -89,7 +107,7 @@ static int macKey(int vk) {
         return -1;
     }
 }
-static BOOL keys[128], buttons[3], canInput;
+static BOOL keys[128], buttons[5], canInput;
 static CGPoint pos;
 static CGRect captureRect;
 static int width, height;
@@ -114,31 +132,54 @@ static void key(int k, BOOL down) {
 static void button(int b, BOOL down) {
     static const CGEventType types[][2] = {{kCGEventLeftMouseUp, kCGEventLeftMouseDown},
                                            {kCGEventRightMouseUp, kCGEventRightMouseDown},
+                                           {kCGEventOtherMouseUp, kCGEventOtherMouseDown},
+                                           {kCGEventOtherMouseUp, kCGEventOtherMouseDown},
                                            {kCGEventOtherMouseUp, kCGEventOtherMouseDown}};
     static double last;
     static CGPoint click;
     static int count;
-    if (b < 0 || b > 2 || buttons[b] == down)
+    if (b < 0 || b > 4 || buttons[b] == down)
         return;
     buttons[b] = down;
-    CGEventRef e = CGEventCreateMouseEvent(NULL, types[b][down], pos, b);
+    CGEventRef e = CGEventCreateMouseEvent(NULL, types[b][down], pos, (CGMouseButton)b);
     if (down) {
         double now = NSProcessInfo.processInfo.systemUptime;
         count = (now - last < .4 && hypot(click.x - pos.x, click.y - pos.y) < 4) ? MIN(count + 1, 3) : 1;
         last = now;
         click = pos;
     }
-    if (e)
+    if (e) {
         CGEventSetIntegerValueField(e, kCGMouseEventClickState, count);
+        if (b >= 2)
+            CGEventSetIntegerValueField(e, kCGMouseEventButtonNumber, b);
+    }
     post(e);
 }
 static void releaseAll(void) {
     for (int k = 0; k < 128; k++)
         if (keys[k])
             key(k, NO);
-    for (int b = 0; b < 3; b++)
+    for (int b = 0; b < 5; b++)
         if (buttons[b])
             button(b, NO);
+}
+static void setPasteboardBase64(const char *b64) {
+    if (!b64 || !*b64)
+        return;
+    NSString *encoded = [NSString stringWithUTF8String:b64];
+    if (!encoded.length)
+        return;
+    NSData *raw = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
+    if (!raw.length)
+        return;
+    NSString *str = [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding];
+    if (!str)
+        return;
+    NSPasteboard *pb = NSPasteboard.generalPasteboard;
+    [pb clearContents];
+    if ([pb setString:str forType:NSPasteboardTypeString]) {
+        atomic_store(&lastInjectedPasteboardCount, (long)pb.changeCount);
+    }
 }
 static void injectTextBase64(const char *b64) {
     if (!b64 || !*b64)
@@ -180,13 +221,17 @@ static void input(const char *line) {
     if (sscanf(line, "m %d %d", &a, &b) == 2 && a >= 0 && b >= 0 && a < width && b < height) {
         pos = CGPointMake(captureRect.origin.x + (double)a * captureRect.size.width / width,
                           captureRect.origin.y + (double)b * captureRect.size.height / height);
-        int d = buttons[0] ? 0 : buttons[1] ? 1 : buttons[2] ? 2 : -1;
-        post(CGEventCreateMouseEvent(NULL,
-                                     d < 0    ? kCGEventMouseMoved
-                                     : d == 0 ? kCGEventLeftMouseDragged
-                                     : d == 1 ? kCGEventRightMouseDragged
-                                              : kCGEventOtherMouseDragged,
-                                     pos, MAX(0, d)));
+        int d = buttons[0] ? 0 : buttons[1] ? 1 : (buttons[2] || buttons[3] || buttons[4]) ? 2 : -1;
+        int btn = buttons[0] ? 0 : buttons[1] ? 1 : buttons[2] ? 2 : buttons[3] ? 3 : buttons[4] ? 4 : 0;
+        CGEventRef e = CGEventCreateMouseEvent(NULL,
+                                               d < 0    ? kCGEventMouseMoved
+                                               : d == 0 ? kCGEventLeftMouseDragged
+                                               : d == 1 ? kCGEventRightMouseDragged
+                                                        : kCGEventOtherMouseDragged,
+                                               pos, (CGMouseButton)btn);
+        if (e && btn >= 2)
+            CGEventSetIntegerValueField(e, kCGMouseEventButtonNumber, btn);
+        post(e);
     } else if (sscanf(line, "b %d %d", &a, &b) == 2)
         button(a, b != 0);
     else if (sscanf(line, "k %d %d", &a, &b) == 2)
@@ -199,6 +244,10 @@ static void input(const char *line) {
         post(CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 2, 0, MAX(-32, MIN(a, 32))));
     else if (line[0] == 't' && line[1] == ' ')
         injectTextBase64(line + 2);
+    else if (line[0] == 'C' && line[1] == ' ')
+        setPasteboardBase64(line + 2);
+    else if (sscanf(line, "A %d", &a) == 1)
+        atomic_store(&audioMuted, a == 0);
     else if (sscanf(line, "P %d", &a) == 1) {
         BOOL paused = a != 0;
         atomic_store(&capturePaused, paused);

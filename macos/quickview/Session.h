@@ -55,30 +55,37 @@ static void listenLocal(void) {
     });
     // One main-thread handoff per available batch, never wait to fill it.
     // Keep button/key ordering and do not discard drag coordinates.
-    char buffer[4096];
-    size_t rest = 0;
+    NSMutableData *acc = [NSMutableData dataWithCapacity:8192];
+    char chunk[8192];
     for (;;) {
-        ssize_t n = recv(client, buffer + rest, sizeof(buffer) - rest, 0);
+        ssize_t n = recv(client, chunk, sizeof(chunk), 0);
         if (n <= 0)
             break;
-        size_t count = rest + (size_t)n, complete = count;
-        while (complete && buffer[complete - 1] != '\n')
+        [acc appendBytes:chunk length:(NSUInteger)n];
+        const char *bytes = acc.bytes;
+        size_t count = acc.length, complete = count;
+        while (complete && bytes[complete - 1] != '\n')
             complete--;
         if (complete) {
-            char *begin = buffer;
+            NSData *batch = [NSData dataWithBytes:bytes length:complete];
             dispatch_sync(dispatch_get_main_queue(), ^{
               if (!width)
                   return;
-              char *p = begin, *end = begin + complete;
+              NSMutableData *mut = [batch mutableCopy];
+              char *p = mut.mutableBytes, *end = p + mut.length;
               while (p < end) {
                   char *next = memchr(p, '\n', (size_t)(end - p));
-                  size_t lineLength = next ? (size_t)(next - p) : 0;
-                  size_t maxLen = (microphoneEnabled && *p == 'M') ? (microphoneBase64 + 2) : (*p == 't' ? 2048 : 94);
-                  if (!next || lineLength > maxLen)
+                  if (!next)
+                      return;
+                  size_t lineLength = (size_t)(next - p);
+                  size_t maxLen = (microphoneEnabled && *p == 'M')
+                                      ? (microphoneBase64 + 2)
+                                      : (*p == 'C' ? 750 * 1024 : (*p == 't' ? 2048 : 94));
+                  if (lineLength > maxLen)
                       return;
                   *next++ = 0;
-                  BOOL redundant =
-                      p[0] == 'm' && next < end && *next == 'm' && !buttons[0] && !buttons[1] && !buttons[2];
+                  BOOL redundant = p[0] == 'm' && next < end && *next == 'm' && !buttons[0] && !buttons[1] &&
+                                   !buttons[2] && !buttons[3] && !buttons[4];
                   if (microphoneEnabled && p[0] == 'M')
                       microphoneCommand(p, lineLength);
                   else if (!redundant)
@@ -86,15 +93,16 @@ static void listenLocal(void) {
                   p = next;
               }
             });
+            [acc replaceBytesInRange:NSMakeRange(0, complete) withBytes:NULL length:0];
         }
-        rest = count - complete;
-        size_t tailMax = (microphoneEnabled && buffer[complete] == 'M')
-                             ? (microphoneBase64 + 2)
-                             : (buffer[complete] == 't' ? 2048 : 94);
-        if (rest > tailMax)
-            break;
-        if (rest)
-            memmove(buffer, buffer + complete, rest);
+        if (acc.length) {
+            char first = ((const char *)acc.bytes)[0];
+            size_t tailMax = (microphoneEnabled && first == 'M')
+                                 ? (microphoneBase64 + 2)
+                                 : (first == 'C' ? 750 * 1024 : (first == 't' ? 2048 : 94));
+            if (acc.length > tailMax)
+                break;
+        }
     }
     quit();
 }

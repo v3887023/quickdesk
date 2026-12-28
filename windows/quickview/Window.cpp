@@ -13,6 +13,13 @@ static workspace::Keyboard keyboard;
 static void sendKey(UINT key, bool down) {
     if (hasImage) command("k %d %d\n", int(key), int(down));
 }
+static void syncClipboardToMac(HWND hwnd) {
+    if (probe || !hasImage || stopping)
+        return;
+    std::string cmd = clipboardSync.captureForMac(hwnd);
+    if (!cmd.empty() && !transmit(cmd.data(), int(cmd.size())))
+        PostMessage(window, endMessage, 0, 0);
+}
 static constexpr UINT requestFullscreen = WM_APP + 0x471;
 
 static bool overImage(int x, int y) {
@@ -48,10 +55,11 @@ static bool movePointer(LPARAM lp, bool clampOutside, int button=-1, int pressed
 }
 LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     static unsigned buttons;
-    static int wheel;
+    static int wheel, hwheel;
     auto releaseInput = [hwnd] {
         buttons = 0;
         wheel = 0;
+        hwheel = 0;
         keyboard.reset();
         if (GetCapture() == hwnd)
             ReleaseCapture();
@@ -111,6 +119,9 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return DefWindowProc(hwnd,msg,wp,lp);
         case WM_DESTROY:
+            if (!probe)
+                RemoveClipboardFormatListener(hwnd);
+            [[fallthrough]];
         case WM_CLOSE:
         case endMessage:
             if (!stopping) {
@@ -126,6 +137,15 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!embeddedCursor && pointerStyle.poll(hwnd))
                 updatePointer(hwnd);
             return 0;
+        case clipboardUpdateMessage:
+            clipboardSync.applyIncoming(hwnd);
+            return 0;
+        case WM_CLIPBOARDUPDATE:
+            syncClipboardToMac(hwnd);
+            return 0;
+        case WM_SETFOCUS:
+            syncClipboardToMac(hwnd);
+            return DefWindowProc(hwnd, msg, wp, lp);
         case frameMessage: {
             Picture pic = takePicture();
             if (pic.sample) {
@@ -134,12 +154,19 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 pic.sample.Reset();
                 receiveToSubmit.push_back(ms(pic.received));
                 draw(true);
-                if (first) updatePointer(hwnd);
+                if (first) {
+                    updatePointer(hwnd);
+                    syncClipboardToMac(hwnd);
+                }
             }
             // A constant supply of posted pictures can starve WM_TIMER.
             [[fallthrough]];
         }
         case WM_TIMER:
+            if (ownerProcess && WaitForSingleObject(ownerProcess, 0) == WAIT_OBJECT_0) {
+                PostMessage(hwnd, WM_CLOSE, 0, 0);
+                return 0;
+            }
             if (viewParent) {
                 if (!workspace::validPanel(viewParent) || GetParent(hwnd) != viewParent) {
                     PostMessage(hwnd, WM_CLOSE, 0, 0);
@@ -236,6 +263,27 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_XBUTTONDOWN: {
+            keyboard.flush(sendKey);
+            if (viewParent && GetFocus() != hwnd)
+                SetFocus(hwnd);
+            int b = GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? 3 : 4;
+            if (!movePointer(lp, false, b, 1))
+                return TRUE;
+            buttons |= 1u << b;
+            SetCapture(hwnd);
+            return TRUE;
+        }
+        case WM_XBUTTONUP: {
+            int b = GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? 3 : 4;
+            if (buttons & (1u << b)) {
+                movePointer(lp, true, b, 0);
+                buttons &= ~(1u << b);
+                if (!buttons)
+                    ReleaseCapture();
+            }
+            return TRUE;
+        }
         case WM_MOUSEWHEEL: {
             keyboard.flush(sendKey);
             POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -244,8 +292,20 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             wheel += GET_WHEEL_DELTA_WPARAM(wp);
             if (wheel / WHEEL_DELTA)
-                command("w %d\n", wheel / WHEEL_DELTA);
+                command("w %d\n", (wheel / WHEEL_DELTA) * 3);
             wheel %= WHEEL_DELTA;
+            return 0;
+        }
+        case WM_MOUSEHWHEEL: {
+            keyboard.flush(sendKey);
+            POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(hwnd, &p);
+            if (!movePointer(MAKELPARAM(p.x, p.y), false))
+                return 0;
+            hwheel += GET_WHEEL_DELTA_WPARAM(wp);
+            if (hwheel / WHEEL_DELTA)
+                command("h %d\n", -(hwheel / WHEEL_DELTA) * 3);
+            hwheel %= WHEEL_DELTA;
             return 0;
         }
         case WM_KEYDOWN:

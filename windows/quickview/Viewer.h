@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "AudioPlayer.h"
+#include "ClipboardSync.h"
 #include "MacCursor.h"
 
 namespace quickview {
@@ -36,6 +38,9 @@ inline bool probe, probeSent, software;
 inline bool embeddedCursor, latencyProbe;
 inline bool cursorFeed, largePointer, windowsPointer;
 inline MacCursor pointerStyle;
+inline ClipboardSync clipboardSync;
+inline AudioPlayer audioPlayer;
+inline HANDLE ownerProcess = nullptr;
 inline bool awaitingChange;
 inline unsigned clickCount;
 inline std::vector<double> clickTimes;
@@ -48,7 +53,8 @@ inline std::atomic<unsigned long long> payload = 0;
 inline unsigned shown, hidden, redisplays;
 inline Time start, tick, lastPresent, probeTime;
 inline std::vector<double> intervals, receiveToSubmit;
-inline constexpr UINT frameMessage = WM_APP + 1, endMessage = WM_APP + 2, cursorUpdateMessage = WM_APP + 3;
+inline constexpr UINT frameMessage = WM_APP + 1, endMessage = WM_APP + 2, cursorUpdateMessage = WM_APP + 3,
+                       clipboardUpdateMessage = WM_APP + 4;
 inline std::string pathLabel = "starting";
 
 void fail(const char *msg);

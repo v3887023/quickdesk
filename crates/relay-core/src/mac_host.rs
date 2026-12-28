@@ -16,6 +16,7 @@ use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 const FLAG_SHOWS_CURSOR: i32 = 1 << 30;
+const FLAG_DISABLE_AUDIO: i32 = 1 << 29;
 static DEFAULT_BITRATE_KBPS: AtomicI32 = AtomicI32::new(24000);
 
 pub fn set_default_bitrate_kbps(kbps: i32) {
@@ -114,7 +115,8 @@ pub async fn handle_session(
         .to_string();
 
     let shows_cursor = (requested_bitrate_kbps & FLAG_SHOWS_CURSOR) != 0;
-    let raw_kbps = requested_bitrate_kbps & 0x3FFF_FFFF;
+    let disable_audio = (requested_bitrate_kbps & FLAG_DISABLE_AUDIO) != 0;
+    let raw_kbps = requested_bitrate_kbps & 0x1FFF_FFFF;
     let bitrate = if raw_kbps > 0 {
         raw_kbps.clamp(1000, 40000)
     } else {
@@ -132,6 +134,9 @@ pub async fn handle_session(
         args.push("shows-cursor".to_string());
     } else {
         args.push("cursor-stream".to_string());
+        if !disable_audio {
+            args.push("audio".to_string());
+        }
     }
 
     let child = Command::new(&quickdesk_bin)

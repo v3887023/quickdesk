@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
     private let workspace = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 520, height: 410),
+        contentRect: NSRect(x: 0, y: 0, width: 520, height: 440),
         styleMask: [.titled, .closable, .miniaturizable],
         backing: .buffered,
         defer: false
@@ -15,6 +15,11 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
     // Host (controlled) UI
     private let hostEnabled = NSButton(
         checkboxWithTitle: "允许远程控制这台 Mac（中继 + 局域网）",
+        target: nil,
+        action: nil
+    )
+    private let launchAtLogin = NSButton(
+        checkboxWithTitle: "登录 macOS 时自动启动 QuickDesk",
         target: nil,
         action: nil
     )
@@ -67,6 +72,10 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
         hostEnabled.target = self
         hostEnabled.action = #selector(setHostEnabled)
         hostEnabled.state = UserDefaults.standard.bool(forKey: "HostEnabled") ? .on : .off
+
+        launchAtLogin.target = self
+        launchAtLogin.action = #selector(toggleLaunchAtLogin)
+        launchAtLogin.state = FileManager.default.fileExists(atPath: launchAgentURL().path) ? .on : .off
 
         hostStatusLabel.textColor = .secondaryLabelColor
         hostStatusLabel.font = NSFont.systemFont(ofSize: 12)
@@ -132,6 +141,7 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
         let stack = NSStackView(views: [
             hostHeader,
             hostEnabled,
+            launchAtLogin,
             hostStatusLabel,
             idRow,
             pairRow,
@@ -209,6 +219,30 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
     @objc private func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
         workspace.makeKeyAndOrderFront(nil)
+    }
+
+    private func launchAgentURL() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/com.quickdesk.app.macos.plist")
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        let url = launchAgentURL()
+        if launchAtLogin.state == .on {
+            let dir = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let plist: [String: Any] = [
+                "Label": "com.quickdesk.app.macos",
+                "ProgramArguments": ["/usr/bin/open", "-g", Bundle.main.bundlePath],
+                "RunAtLoad": true,
+            ]
+            if let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
+                try? data.write(to: url, options: .atomic)
+            }
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+        launchAtLogin.state = FileManager.default.fileExists(atPath: url.path) ? .on : .off
     }
 
     @objc private func setHostEnabled() {
