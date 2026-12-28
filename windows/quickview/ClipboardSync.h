@@ -1,5 +1,10 @@
 #pragma once
 #include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -10,26 +15,136 @@ class ClipboardSync {
     std::mutex lock_;
     std::string incomingUtf8_;
     std::string lastSyncedUtf8_;
+    std::vector<std::wstring> incomingFiles_;
+    std::wstring lastSyncedFilesKey_;
 
-    static std::string encodeBase64(const std::string &in) {
+    uint32_t inBatchId_ = 0;
+    uint32_t inFileIdx_ = 0;
+    uint64_t inExpectedSize_ = 0;
+    uint64_t inReceivedSize_ = 0;
+    uint64_t inBatchTotalSize_ = 0;
+    std::wstring inBatchDir_;
+    std::vector<std::wstring> inFilePaths_;
+    FILE *inFile_ = nullptr;
+
+    static bool openClipboardWithRetry(HWND hwnd) {
+        for (int i = 0; i < 6; ++i) {
+            if (OpenClipboard(hwnd))
+                return true;
+            Sleep(5);
+        }
+        return false;
+    }
+
+    static std::wstring tempClipRoot() {
+        wchar_t buf[MAX_PATH]{};
+        DWORD n = GetTempPathW(MAX_PATH, buf);
+        std::wstring root(buf, n ? n : 0);
+        if (root.empty())
+            root = L"C:\\Windows\\Temp\\";
+        if (root.back() != L'\\' && root.back() != L'/')
+            root.push_back(L'\\');
+        root += L"QuickDeskClip";
+        return root;
+    }
+
+    static void pruneOldBatches(const std::wstring &root) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        std::vector<std::pair<fs::file_time_type, fs::path>> dirs;
+        for (auto &entry : fs::directory_iterator(root, ec)) {
+            if (entry.is_directory(ec))
+                dirs.emplace_back(entry.last_write_time(ec), entry.path());
+        }
+        if (dirs.size() <= 3)
+            return;
+        std::sort(dirs.begin(), dirs.end(), [](const auto &a, const auto &b) {
+            return a.first < b.first;
+        });
+        while (dirs.size() > 3) {
+            fs::remove_all(dirs.front().second, ec);
+            dirs.erase(dirs.begin());
+        }
+    }
+
+    static std::wstring sanitizeFilename(const std::string &utf8) {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), int(utf8.size()), nullptr, 0);
+        if (wlen <= 0)
+            return {};
+        std::wstring w(size_t(wlen), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, utf8.data(), int(utf8.size()), w.data(), wlen);
+        size_t slash = w.find_last_of(L"\\/");
+        if (slash != std::wstring::npos)
+            w = w.substr(slash + 1);
+        if (w.empty() || w == L"." || w == L"..")
+            return {};
+        for (wchar_t &c : w) {
+            if (c < 32 || wcschr(L"<>:\"/\\|?*", c))
+                c = L'_';
+        }
+        return w;
+    }
+
+    static uint32_t readBE32(const BYTE *p) {
+        return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+    }
+    static uint64_t readBE64(const BYTE *p) {
+        return (uint64_t(readBE32(p)) << 32) | uint64_t(readBE32(p + 4));
+    }
+    static uint16_t readBE16(const BYTE *p) {
+        return uint16_t((uint16_t(p[0]) << 8) | uint16_t(p[1]));
+    }
+
+    static std::wstring buildFilesKey(const std::vector<std::wstring> &paths) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        std::wstring key;
+        for (const auto &p : paths) {
+            key += p;
+            key.push_back(L'|');
+            auto sz = fs::file_size(p, ec);
+            auto tm = fs::last_write_time(p, ec).time_since_epoch().count();
+            key += std::to_wstring(sz);
+            key.push_back(L'|');
+            key += std::to_wstring(tm);
+            key.push_back(L';');
+        }
+        return key;
+    }
+
+    void closeInFileLocked() {
+        if (inFile_) {
+            fclose(inFile_);
+            inFile_ = nullptr;
+        }
+    }
+
+public:
+    ~ClipboardSync() {
+        std::lock_guard<std::mutex> guard(lock_);
+        closeInFileLocked();
+    }
+
+    static std::string encodeBase64(const void *raw, size_t len) {
         static const char kTable[] =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const auto *in = static_cast<const uint8_t *>(raw);
         std::string out;
-        out.reserve(((in.size() + 2) / 3) * 4);
+        out.reserve(((len + 2) / 3) * 4);
         size_t i = 0;
-        while (i + 2 < in.size()) {
-            uint32_t v = (uint8_t(in[i]) << 16) | (uint8_t(in[i + 1]) << 8) | uint8_t(in[i + 2]);
+        while (i + 2 < len) {
+            uint32_t v = (uint32_t(in[i]) << 16) | (uint32_t(in[i + 1]) << 8) | uint32_t(in[i + 2]);
             out.push_back(kTable[(v >> 18) & 63]);
             out.push_back(kTable[(v >> 12) & 63]);
             out.push_back(kTable[(v >> 6) & 63]);
             out.push_back(kTable[v & 63]);
             i += 3;
         }
-        if (i < in.size()) {
-            uint32_t v = uint8_t(in[i]) << 16;
+        if (i < len) {
+            uint32_t v = uint32_t(in[i]) << 16;
             out.push_back(kTable[(v >> 18) & 63]);
-            if (i + 1 < in.size()) {
-                v |= uint8_t(in[i + 1]) << 8;
+            if (i + 1 < len) {
+                v |= uint32_t(in[i + 1]) << 8;
                 out.push_back(kTable[(v >> 12) & 63]);
                 out.push_back(kTable[(v >> 6) & 63]);
             } else {
@@ -41,34 +156,160 @@ class ClipboardSync {
         return out;
     }
 
-    static bool openClipboardWithRetry(HWND hwnd) {
-        for (int i = 0; i < 6; ++i) {
-            if (OpenClipboard(hwnd))
-                return true;
-            Sleep(5);
-        }
-        return false;
+    static std::string wideToUtf8(const std::wstring &w) {
+        if (w.empty())
+            return {};
+        int len = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
+        if (len <= 0)
+            return {};
+        std::string out(size_t(len), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), out.data(), len, nullptr, nullptr);
+        return out;
     }
 
-public:
     void pushFromMac(const char *utf8, size_t len) {
         if (!utf8 || !len || len > 512 * 1024)
             return;
         std::lock_guard<std::mutex> guard(lock_);
+        incomingFiles_.clear();
         incomingUtf8_.assign(utf8, len);
     }
 
-    void applyIncoming(HWND hwnd) {
+    bool handleMacFilePacket(uint32_t subType, const BYTE *payload, size_t len) {
+        std::lock_guard<std::mutex> guard(lock_);
+        if (subType == 1) {
+            if (len < 22)
+                return false;
+            uint32_t batchId = readBE32(payload);
+            uint32_t fileIdx = readBE32(payload + 4);
+            uint64_t fileSize = readBE64(payload + 12);
+            uint16_t nameLen = readBE16(payload + 20);
+            if (!nameLen || size_t(22 + nameLen) > len || fileSize > 100ULL * 1024 * 1024)
+                return false;
+            std::wstring name = sanitizeFilename(std::string(reinterpret_cast<const char *>(payload + 22), nameLen));
+            if (name.empty())
+                return false;
+            closeInFileLocked();
+            if (inBatchId_ != batchId || inBatchDir_.empty()) {
+                inBatchId_ = batchId;
+                inBatchTotalSize_ = 0;
+                inFilePaths_.clear();
+                std::wstring root = tempClipRoot();
+                std::error_code ec;
+                std::filesystem::create_directories(root, ec);
+                pruneOldBatches(root);
+                inBatchDir_ = root + L"\\" + std::to_wstring(batchId);
+                std::filesystem::create_directories(inBatchDir_, ec);
+            }
+            if (inBatchTotalSize_ + fileSize > 200ULL * 1024 * 1024)
+                return false;
+            inBatchTotalSize_ += fileSize;
+            std::wstring path = inBatchDir_ + L"\\" + name;
+            FILE *f = nullptr;
+            if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f)
+                return false;
+            inFile_ = f;
+            inFileIdx_ = fileIdx;
+            inExpectedSize_ = fileSize;
+            inReceivedSize_ = 0;
+            inFilePaths_.push_back(std::move(path));
+            return false;
+        }
+        if (subType == 2) {
+            if (len < 8 || !inFile_)
+                return false;
+            uint32_t batchId = readBE32(payload);
+            uint32_t fileIdx = readBE32(payload + 4);
+            if (batchId != inBatchId_ || fileIdx != inFileIdx_)
+                return false;
+            size_t chunkLen = len - 8;
+            if (chunkLen && inReceivedSize_ + chunkLen <= inExpectedSize_) {
+                fwrite(payload + 8, 1, chunkLen, inFile_);
+                inReceivedSize_ += chunkLen;
+            }
+            return false;
+        }
+        if (subType == 3) {
+            if (len < 4)
+                return false;
+            uint32_t batchId = readBE32(payload);
+            if (batchId != inBatchId_)
+                return false;
+            closeInFileLocked();
+            if (inFilePaths_.empty())
+                return false;
+            incomingUtf8_.clear();
+            incomingFiles_ = std::move(inFilePaths_);
+            inFilePaths_.clear();
+            inBatchDir_.clear();
+            return true;
+        }
+        return false;
+    }
+
+    void applyIncoming(HWND clipHwnd) {
+        if (!clipHwnd)
+            return;
+        std::vector<std::wstring> files;
         std::string utf8;
         {
             std::lock_guard<std::mutex> guard(lock_);
-            if (incomingUtf8_.empty())
+            if (!incomingFiles_.empty()) {
+                files = std::move(incomingFiles_);
+                incomingFiles_.clear();
+            } else if (!incomingUtf8_.empty()) {
+                utf8 = std::move(incomingUtf8_);
+                incomingUtf8_.clear();
+                if (utf8 == lastSyncedUtf8_)
+                    return;
+            } else {
                 return;
-            utf8 = std::move(incomingUtf8_);
-            incomingUtf8_.clear();
-            if (utf8 == lastSyncedUtf8_)
-                return;
+            }
         }
+
+        if (!files.empty()) {
+            std::wstring key = buildFilesKey(files);
+            size_t chars = 1;
+            for (const auto &p : files)
+                chars += p.size() + 1;
+            HGLOBAL mem = GlobalAlloc(GHND, sizeof(DROPFILES) + chars * sizeof(wchar_t));
+            if (!mem)
+                return;
+            auto *df = static_cast<DROPFILES *>(GlobalLock(mem));
+            if (!df) {
+                GlobalFree(mem);
+                return;
+            }
+            df->pFiles = sizeof(DROPFILES);
+            df->fWide = TRUE;
+            auto *dst = reinterpret_cast<wchar_t *>(reinterpret_cast<BYTE *>(df) + sizeof(DROPFILES));
+            for (const auto &p : files) {
+                std::memcpy(dst, p.data(), p.size() * sizeof(wchar_t));
+                dst += p.size();
+                *dst++ = L'\0';
+            }
+            *dst = L'\0';
+            GlobalUnlock(mem);
+
+            if (!openClipboardWithRetry(clipHwnd)) {
+                GlobalFree(mem);
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> guard(lock_);
+                lastSyncedFilesKey_ = std::move(key);
+                lastSyncedUtf8_.clear();
+            }
+            EmptyClipboard();
+            if (!SetClipboardData(CF_HDROP, mem)) {
+                CloseClipboard();
+                GlobalFree(mem);
+                return;
+            }
+            CloseClipboard();
+            return;
+        }
+
         int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), int(utf8.size()), nullptr, 0);
         if (wlen <= 0)
             return;
@@ -84,9 +325,14 @@ public:
         dst[wlen] = L'\0';
         GlobalUnlock(mem);
 
-        if (!openClipboardWithRetry(hwnd)) {
+        if (!openClipboardWithRetry(clipHwnd)) {
             GlobalFree(mem);
             return;
+        }
+        {
+            std::lock_guard<std::mutex> guard(lock_);
+            lastSyncedUtf8_ = std::move(utf8);
+            lastSyncedFilesKey_.clear();
         }
         EmptyClipboard();
         if (!SetClipboardData(CF_UNICODETEXT, mem)) {
@@ -95,14 +341,60 @@ public:
             return;
         }
         CloseClipboard();
-        std::lock_guard<std::mutex> guard(lock_);
-        lastSyncedUtf8_ = std::move(utf8);
     }
 
-    std::string captureForMac(HWND hwnd) {
-        if (!IsClipboardFormatAvailable(CF_UNICODETEXT))
+    bool captureFilesForMac(HWND clipHwnd, std::vector<std::wstring> &outPaths) {
+        outPaths.clear();
+        if (!clipHwnd || !IsClipboardFormatAvailable(CF_HDROP))
+            return false;
+        if (!openClipboardWithRetry(clipHwnd))
+            return false;
+        std::vector<std::wstring> candidates;
+        HDROP drop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
+        if (drop) {
+            UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < count; ++i) {
+                UINT len = DragQueryFileW(drop, i, nullptr, 0);
+                if (!len)
+                    continue;
+                std::wstring path(size_t(len), L'\0');
+                if (DragQueryFileW(drop, i, path.data(), len + 1))
+                    candidates.push_back(std::move(path));
+            }
+        }
+        CloseClipboard();
+        if (candidates.empty())
+            return false;
+
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        uint64_t total = 0;
+        for (const auto &p : candidates) {
+            if (!fs::is_regular_file(p, ec))
+                continue;
+            uint64_t sz = fs::file_size(p, ec);
+            if (ec || sz > 100ULL * 1024 * 1024 || total + sz > 200ULL * 1024 * 1024)
+                continue;
+            total += sz;
+            outPaths.push_back(p);
+        }
+        if (outPaths.empty())
+            return false;
+        std::wstring key = buildFilesKey(outPaths);
+        std::lock_guard<std::mutex> guard(lock_);
+        if (key == lastSyncedFilesKey_) {
+            outPaths.clear();
+            return false;
+        }
+        lastSyncedFilesKey_ = std::move(key);
+        lastSyncedUtf8_.clear();
+        return true;
+    }
+
+    std::string captureForMac(HWND clipHwnd) {
+        if (!clipHwnd || !IsClipboardFormatAvailable(CF_UNICODETEXT))
             return {};
-        if (!openClipboardWithRetry(hwnd))
+        if (!openClipboardWithRetry(clipHwnd))
             return {};
         std::string utf8;
         HANDLE h = GetClipboardData(CF_UNICODETEXT);
@@ -125,8 +417,9 @@ public:
             if (utf8 == lastSyncedUtf8_)
                 return {};
             lastSyncedUtf8_ = utf8;
+            lastSyncedFilesKey_.clear();
         }
-        return "C " + encodeBase64(utf8) + "\n";
+        return "C " + encodeBase64(utf8.data(), utf8.size()) + "\n";
     }
 };
 

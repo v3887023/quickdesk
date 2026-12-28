@@ -5,7 +5,13 @@
 
 using namespace quickview::workspace;
 static void keys() {
-    constexpr uint32_t table = marker | 11U | (29U << 7) | (30U << 14) | (24U << 21) | (1U << 28);
+    auto chord = [](uint64_t mods, uint64_t idx) -> uint64_t {
+        return 1ULL + 64ULL * mods + idx;
+    };
+    // F11(10), Ctrl+Alt+PageUp(3,48), Ctrl+Alt+PageDown(3,49), Ctrl+Alt+F8(3,7), number=Ctrl+Alt(3)
+    const uint64_t table = marker | chord(0, 10) | (chord(3, 48) << slotBits) |
+                           (chord(3, 49) << (2 * slotBits)) | (chord(3, 7) << (3 * slotBits)) |
+                           (3ULL << numberShift);
     Keyboard keyboard;
     std::vector<int> events;
     auto send = [&](UINT vk, bool down) {events.push_back(down ? int(vk) : -int(vk));};
@@ -43,7 +49,7 @@ static void keys() {
     events.clear();
     key(VK_CONTROL,true);
     key(VK_SHIFT,true);
-    assert(keyboard.action(marker | (47U << 7), VK_LEFT)==2);
+    assert(keyboard.action(marker | (chord(5, 50) << slotBits), VK_LEFT)==2);
     keyboard.reset();
     key(VK_CONTROL,false);
     key(VK_SHIFT,false);

@@ -15,6 +15,8 @@ static NSTimer *cursorTimer;
 static NSData *lastCursorShape;
 static NSTimer *clipboardTimer;
 static NSInteger lastObservedPasteboardCount;
+static dispatch_queue_t clipboardSendQueue;
+static atomic_uint macFileBatchSeq;
 static int targetBitrateKbps;
 static os_unfair_lock streamWrite = OS_UNFAIR_LOCK_INIT;
 static VTCompressionSessionRef encoder;
@@ -122,10 +124,76 @@ static void startCursorStream(void) {
                                                       }
                                                     }];
 }
+static void sendClipPacket(uint32_t flag, uint32_t subType, const void *bytes, size_t len) {
+    if (!len)
+        return;
+    NSMutableData *pkt = [NSMutableData dataWithLength:16 + len];
+    uint32_t header[4] = {htonl(flag | (uint32_t)len), htonl(subType), 0, 0};
+    memcpy(pkt.mutableBytes, header, 16);
+    memcpy((uint8_t *)pkt.mutableBytes + 16, bytes, len);
+    writeAll(pkt.bytes, pkt.length);
+}
+static void sendMacFilesToWin(NSArray<NSURL *> *urls) {
+    uint32_t batchId = ++macFileBatchSeq;
+    uint32_t fileCount = (uint32_t)urls.count;
+    dispatch_async(clipboardSendQueue, ^{
+      @autoreleasepool {
+          for (uint32_t idx = 0; idx < fileCount; idx++) {
+              NSURL *u = urls[idx];
+              NSNumber *sizeNum = nil;
+              [u getResourceValue:&sizeNum forKey:NSURLFileSizeKey error:nil];
+              uint64_t fsize = sizeNum ? sizeNum.unsignedLongLongValue : 0;
+              NSData *nameUtf8 = [u.lastPathComponent dataUsingEncoding:NSUTF8StringEncoding];
+              if (!nameUtf8.length || nameUtf8.length > 1024)
+                  continue;
+              NSMutableData *start = [NSMutableData dataWithLength:22 + nameUtf8.length];
+              uint8_t *p = start.mutableBytes;
+              uint32_t bBE = htonl(batchId), iBE = htonl(idx), cBE = htonl(fileCount);
+              uint64_t sBE = CFSwapInt64HostToBig(fsize);
+              uint16_t nBE = htons((uint16_t)nameUtf8.length);
+              memcpy(p, &bBE, 4);
+              memcpy(p + 4, &iBE, 4);
+              memcpy(p + 8, &cBE, 4);
+              memcpy(p + 12, &sBE, 8);
+              memcpy(p + 20, &nBE, 2);
+              memcpy(p + 22, nameUtf8.bytes, nameUtf8.length);
+              sendClipPacket(0x10000000u, 1, start.bytes, start.length);
+
+              NSFileHandle *fh = [NSFileHandle fileHandleForReadingFromURL:u error:nil];
+              if (fh) {
+                  for (;;) {
+                      @autoreleasepool {
+                          NSData *chunk = [fh readDataOfLength:65536];
+                          if (!chunk.length)
+                              break;
+                          NSMutableData *cpkt = [NSMutableData dataWithLength:8 + chunk.length];
+                          uint8_t *cp = cpkt.mutableBytes;
+                          memcpy(cp, &bBE, 4);
+                          memcpy(cp + 4, &iBE, 4);
+                          memcpy(cp + 8, chunk.bytes, chunk.length);
+                          sendClipPacket(0x10000000u, 2, cpkt.bytes, cpkt.length);
+                      }
+                  }
+                  [fh closeFile];
+              }
+          }
+          uint32_t bBE = htonl(batchId);
+          sendClipPacket(0x10000000u, 3, &bBE, 4);
+      }
+    });
+}
 static void startClipboardSync(void) {
     if (!cursorStreamEnabled)
         return;
-    lastObservedPasteboardCount = NSPasteboard.generalPasteboard.changeCount;
+    clipboardSendQueue = dispatch_queue_create("QuickView.clipboard", DISPATCH_QUEUE_SERIAL);
+    NSPasteboard *initPb = NSPasteboard.generalPasteboard;
+    lastObservedPasteboardCount = initPb.changeCount;
+    if (@available(macOS 15.4, *)) {
+        fprintf(stderr, "clip sync started changeCount=%ld access=%ld\n",
+                (long)lastObservedPasteboardCount, (long)initPb.accessBehavior);
+    } else {
+        fprintf(stderr, "clip sync started changeCount=%ld\n", (long)lastObservedPasteboardCount);
+    }
     clipboardTimer = [NSTimer scheduledTimerWithTimeInterval:0.25
                                                      repeats:YES
                                                        block:^(NSTimer *timer) {
@@ -137,20 +205,59 @@ static void startClipboardSync(void) {
                                                              lastObservedPasteboardCount = count;
                                                              if ((long)count == atomic_load(&lastInjectedPasteboardCount))
                                                                  return;
+                                                             NSArray<NSURL *> *urls = [pb
+                                                                 readObjectsForClasses:@[ NSURL.class ]
+                                                                               options:@{
+                                                                                   NSPasteboardURLReadingFileURLsOnlyKey :
+                                                                                       @YES
+                                                                               }];
+                                                             if (urls.count) {
+                                                                 NSMutableArray<NSURL *> *regular =
+                                                                     [NSMutableArray array];
+                                                                 uint64_t total = 0;
+                                                                 for (NSURL *u in urls) {
+                                                                     NSNumber *isDir = nil, *isReg = nil, *sz = nil;
+                                                                     [u getResourceValue:&isDir
+                                                                                  forKey:NSURLIsDirectoryKey
+                                                                                   error:nil];
+                                                                     [u getResourceValue:&isReg
+                                                                                  forKey:NSURLIsRegularFileKey
+                                                                                   error:nil];
+                                                                     [u getResourceValue:&sz
+                                                                                  forKey:NSURLFileSizeKey
+                                                                                   error:nil];
+                                                                     uint64_t fsz = sz ? sz.unsignedLongLongValue : 0;
+                                                                     if (isReg.boolValue && !isDir.boolValue &&
+                                                                         fsz <= 100ULL * 1024 * 1024 &&
+                                                                         total + fsz <= 200ULL * 1024 * 1024) {
+                                                                         [regular addObject:u];
+                                                                         total += fsz;
+                                                                     }
+                                                                 }
+                                                                 if (regular.count) {
+                                                                     fprintf(stderr, "clip mac->win files=%lu bytes=%llu\n",
+                                                                             (unsigned long)regular.count, total);
+                                                                     sendMacFilesToWin(regular);
+                                                                     return;
+                                                                 }
+                                                             }
                                                              NSString *text = [pb stringForType:NSPasteboardTypeString];
+                                                             if (!text.length) {
+                                                                 NSArray *strs = [pb
+                                                                     readObjectsForClasses:@[ NSString.class ]
+                                                                                   options:nil];
+                                                                 text = [strs.firstObject isKindOfClass:NSString.class]
+                                                                            ? strs.firstObject
+                                                                            : nil;
+                                                             }
                                                              if (!text.length)
                                                                  return;
                                                              NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
                                                              if (!utf8.length || utf8.length > 512 * 1024)
                                                                  return;
-                                                             NSMutableData *pkt =
-                                                                 [NSMutableData dataWithLength:16 + utf8.length];
-                                                             uint32_t header[4] = {
-                                                                 htonl(0x20000000u | (uint32_t)utf8.length), 0, 0, 0};
-                                                             memcpy(pkt.mutableBytes, header, 16);
-                                                             memcpy((uint8_t *)pkt.mutableBytes + 16, utf8.bytes,
-                                                                    utf8.length);
-                                                             writeAll(pkt.bytes, pkt.length);
+                                                             fprintf(stderr, "clip mac->win text=%zu types=%lu\n",
+                                                                     utf8.length, (unsigned long)pb.types.count);
+                                                             sendClipPacket(0x20000000u, 0, utf8.bytes, utf8.length);
                                                          }
                                                        }];
 }

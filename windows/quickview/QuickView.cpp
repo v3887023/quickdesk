@@ -138,8 +138,10 @@ static void run(HINSTANCE instance, int argc, wchar_t **argv) {
     }
     if (!window)
         throw runtime_error("CreateWindow failed");
-    if (!probe)
+    if (!probe) {
+        clipWindow = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, nullptr);
         AddClipboardFormatListener(window);
+    }
     if (workspace::owner)
         ownerProcess = OpenProcess(SYNCHRONIZE, FALSE, workspace::owner);
     if (!embeddedCursor) {
@@ -194,6 +196,10 @@ static void run(HINSTANCE instance, int argc, wchar_t **argv) {
     takePicture().sample.Reset();
     if (IsWindow(window))
         DestroyWindow(window);
+    if (clipWindow && IsWindow(clipWindow)) {
+        DestroyWindow(clipWindow);
+        clipWindow = nullptr;
+    }
     MFShutdown();
     CoUninitialize();
 }

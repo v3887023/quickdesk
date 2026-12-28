@@ -80,7 +80,7 @@ static void listenLocal(void) {
                   size_t lineLength = (size_t)(next - p);
                   size_t maxLen = (microphoneEnabled && *p == 'M')
                                       ? (microphoneBase64 + 2)
-                                      : (*p == 'C' ? 750 * 1024 : (*p == 't' ? 2048 : 94));
+                                      : (*p == 'C' ? 750 * 1024 : (*p == 'F' ? 128 * 1024 : (*p == 't' ? 2048 : 94)));
                   if (lineLength > maxLen)
                       return;
                   *next++ = 0;
@@ -99,7 +99,7 @@ static void listenLocal(void) {
             char first = ((const char *)acc.bytes)[0];
             size_t tailMax = (microphoneEnabled && first == 'M')
                                  ? (microphoneBase64 + 2)
-                                 : (first == 'C' ? 750 * 1024 : (first == 't' ? 2048 : 94));
+                                 : (first == 'C' ? 750 * 1024 : (first == 'F' ? 128 * 1024 : (first == 't' ? 2048 : 94)));
             if (acc.length > tailMax)
                 break;
         }

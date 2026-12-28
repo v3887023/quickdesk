@@ -3,6 +3,8 @@
 #include "Stream.h"
 #include "Workspace.h"
 #include "WorkspaceKeys.h"
+#include <filesystem>
+#include <thread>
 #include <windowsx.h>
 
 namespace quickview {
@@ -10,13 +12,61 @@ using namespace std;
 
 static bool paneVisible;
 static workspace::Keyboard keyboard;
+static std::atomic<uint32_t> winFileBatchSeq{0};
 static void sendKey(UINT key, bool down) {
     if (hasImage) command("k %d %d\n", int(key), int(down));
 }
+static void sendFilesToMacAsync(std::vector<std::wstring> paths) {
+    uint32_t batchId = ++winFileBatchSeq;
+    std::thread([batchId, paths = std::move(paths)]() {
+        uint32_t fileCount = uint32_t(paths.size());
+        for (uint32_t idx = 0; idx < fileCount && !stopping && winFileBatchSeq.load() == batchId; ++idx) {
+            std::filesystem::path fp(paths[idx]);
+            std::error_code ec;
+            uint64_t fsize = std::filesystem::file_size(fp, ec);
+            if (ec)
+                continue;
+            std::string nameUtf8 = ClipboardSync::wideToUtf8(fp.filename().wstring());
+            if (nameUtf8.empty())
+                continue;
+            std::string start = "FS " + std::to_string(batchId) + " " + std::to_string(idx) + " " +
+                                std::to_string(fileCount) + " " + std::to_string(fsize) + " " +
+                                ClipboardSync::encodeBase64(nameUtf8.data(), nameUtf8.size()) + "\n";
+            if (!transmit(start.data(), int(start.size())))
+                return;
+            FILE *f = nullptr;
+            if (_wfopen_s(&f, paths[idx].c_str(), L"rb") != 0 || !f)
+                continue;
+            std::vector<BYTE> buf(48 * 1024);
+            while (!stopping && winFileBatchSeq.load() == batchId) {
+                size_t got = fread(buf.data(), 1, buf.size(), f);
+                if (!got)
+                    break;
+                std::string pkt = "FC " + std::to_string(batchId) + " " + std::to_string(idx) + " " +
+                                  ClipboardSync::encodeBase64(buf.data(), got) + "\n";
+                if (!transmit(pkt.data(), int(pkt.size()))) {
+                    fclose(f);
+                    return;
+                }
+            }
+            fclose(f);
+        }
+        if (!stopping && winFileBatchSeq.load() == batchId) {
+            std::string end = "FE " + std::to_string(batchId) + "\n";
+            transmit(end.data(), int(end.size()));
+        }
+    }).detach();
+}
 static void syncClipboardToMac(HWND hwnd) {
-    if (probe || !hasImage || stopping)
+    HWND clip = clipWindow ? clipWindow : hwnd;
+    if (probe || !hasImage || stopping || !clip)
         return;
-    std::string cmd = clipboardSync.captureForMac(hwnd);
+    std::vector<std::wstring> files;
+    if (clipboardSync.captureFilesForMac(clip, files)) {
+        sendFilesToMacAsync(std::move(files));
+        return;
+    }
+    std::string cmd = clipboardSync.captureForMac(clip);
     if (!cmd.empty() && !transmit(cmd.data(), int(cmd.size())))
         PostMessage(window, endMessage, 0, 0);
 }
@@ -138,7 +188,7 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 updatePointer(hwnd);
             return 0;
         case clipboardUpdateMessage:
-            clipboardSync.applyIncoming(hwnd);
+            clipboardSync.applyIncoming(clipWindow ? clipWindow : hwnd);
             return 0;
         case WM_CLIPBOARDUPDATE:
             syncClipboardToMac(hwnd);
@@ -188,6 +238,7 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
             if (!embeddedCursor && pointerStyle.poll(hwnd)) updatePointer(hwnd);
+            if (!probe) clipboardSync.applyIncoming(clipWindow ? clipWindow : hwnd);
             if (ms(tick) >= 1000)
                 report();
             if (seconds && ms(start) >= seconds * 1000.)
@@ -314,7 +365,7 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SYSKEYUP: {
             const bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             if (workspace::owner) {
-                const auto table = uint32_t(reinterpret_cast<UINT_PTR>(
+                const auto table = uint64_t(reinterpret_cast<UINT_PTR>(
                     GetPropW(viewParent, workspace::property)));
                 if (msg == WM_SYSKEYDOWN && wp == VK_F4 && !keyboard.action(table, VK_F4))
                     return DefWindowProc(hwnd, msg, wp, lp);

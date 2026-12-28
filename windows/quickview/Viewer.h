@@ -41,6 +41,7 @@ inline MacCursor pointerStyle;
 inline ClipboardSync clipboardSync;
 inline AudioPlayer audioPlayer;
 inline HANDLE ownerProcess = nullptr;
+inline HWND clipWindow = nullptr;
 inline bool awaitingChange;
 inline unsigned clickCount;
 inline std::vector<double> clickTimes;

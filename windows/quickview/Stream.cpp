@@ -148,6 +148,19 @@ void stream() {
                 }
                 continue;
             }
+            if (n & 0x10000000u) {
+                unsigned flen = n & 0x0FFFFFFFu;
+                if (!flen || flen > 1024 * 1024)
+                    throw runtime_error("invalid file clipboard length");
+                data.resize(flen);
+                if (!receive(data.data(), int(flen)))
+                    throw runtime_error("missing file clipboard payload");
+                if (!probe && clipboardSync.handleMacFilePacket(seq, data.data(), flen)) {
+                    if (window)
+                        PostMessage(window, clipboardUpdateMessage, 0, 0);
+                }
+                continue;
+            }
             if (!n || n > 32 * 1024 * 1024)
                 throw runtime_error("invalid length");
             data.resize(n);

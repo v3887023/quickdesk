@@ -198,8 +198,8 @@ final class Viewer: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let header = try transport.read(16)
             let encodedLength = bigEndianWord(header, at: 0)
             let isAudio = encodedLength & 0x8000_0000 != 0
-            let isSideband = encodedLength & 0x6000_0000 != 0
-            let length = encodedLength & 0x1fff_ffff
+            let isSideband = encodedLength & 0x7000_0000 != 0
+            let length = encodedLength & 0x0fff_ffff
             let maxLength: UInt32 = isAudio ? 4800 * 8 : (isSideband ? 1024 * 1024 : 32 * 1024 * 1024)
             guard (1...maxLength).contains(length), !isAudio || systemAudio else { throw ViewerError.protocolError }
             let packet = try transport.read(Int(length))

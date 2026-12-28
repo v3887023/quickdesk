@@ -179,7 +179,128 @@ static void setPasteboardBase64(const char *b64) {
     [pb clearContents];
     if ([pb setString:str forType:NSPasteboardTypeString]) {
         atomic_store(&lastInjectedPasteboardCount, (long)pb.changeCount);
+        fprintf(stderr, "clip win->mac text=%zu\n", raw.length);
     }
+}
+static uint32_t inFileBatchId = 0;
+static NSString *inFileBatchDir = nil;
+static NSMutableArray<NSString *> *inFilePaths = nil;
+static NSFileHandle *inFileHandle = nil;
+static uint32_t inFileIndex = 0;
+static uint64_t inFileExpectedSize = 0;
+static uint64_t inFileReceivedSize = 0;
+static uint64_t inBatchTotalSize = 0;
+static void closeIncomingFile(void) {
+    if (inFileHandle) {
+        [inFileHandle closeFile];
+        inFileHandle = nil;
+    }
+}
+static NSString *sanitizeClipFilename(NSString *name) {
+    if (!name.length)
+        return nil;
+    NSString *base = name.lastPathComponent;
+    if (!base.length || [base isEqualToString:@"."] || [base isEqualToString:@".."] ||
+        [base containsString:@"/"] || [base containsString:@"\\"] || [base containsString:@"\0"])
+        return nil;
+    return base;
+}
+static void pruneClipBatches(void) {
+    NSString *root = @"/tmp/quickdesk-clip";
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:root error:nil];
+    if (items.count <= 3)
+        return;
+    NSMutableArray<NSDictionary *> *dated = [NSMutableArray array];
+    for (NSString *sub in items) {
+        NSString *p = [root stringByAppendingPathComponent:sub];
+        NSDictionary *attr = [fm attributesOfItemAtPath:p error:nil];
+        NSDate *d = attr[NSFileModificationDate] ?: NSDate.distantPast;
+        [dated addObject:@{@"path" : p, @"date" : d}];
+    }
+    [dated sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+      return [a[@"date"] compare:b[@"date"]];
+    }];
+    while (dated.count > 3) {
+        [fm removeItemAtPath:dated[0][@"path"] error:nil];
+        [dated removeObjectAtIndex:0];
+    }
+}
+static void handleIncomingFileStart(const char *args) {
+    uint32_t batchId = 0, fileIdx = 0, fileCount = 0;
+    unsigned long long fileSize = 0;
+    int offset = 0;
+    if (sscanf(args, "%u %u %u %llu %n", &batchId, &fileIdx, &fileCount, &fileSize, &offset) < 4 || offset <= 0)
+        return;
+    if (fileSize > 100ULL * 1024 * 1024)
+        return;
+    NSString *b64 = [NSString stringWithUTF8String:args + offset];
+    if (!b64.length)
+        return;
+    NSData *nameData = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+    NSString *rawName = nameData.length ? [[NSString alloc] initWithData:nameData encoding:NSUTF8StringEncoding] : nil;
+    NSString *safeName = sanitizeClipFilename(rawName);
+    if (!safeName)
+        return;
+    closeIncomingFile();
+    if (inFileBatchId != batchId || !inFileBatchDir) {
+        inFileBatchId = batchId;
+        inBatchTotalSize = 0;
+        inFilePaths = [NSMutableArray array];
+        inFileBatchDir = [NSString stringWithFormat:@"/tmp/quickdesk-clip/%u", batchId];
+        [NSFileManager.defaultManager createDirectoryAtPath:inFileBatchDir
+                                withIntermediateDirectories:YES
+                                                 attributes:@{NSFilePosixPermissions : @(0700)}
+                                                      error:nil];
+        pruneClipBatches();
+    }
+    if (inBatchTotalSize + fileSize > 200ULL * 1024 * 1024)
+        return;
+    inBatchTotalSize += fileSize;
+    NSString *path = [inFileBatchDir stringByAppendingPathComponent:safeName];
+    [NSFileManager.defaultManager createFileAtPath:path contents:nil attributes:nil];
+    inFileHandle = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!inFileHandle)
+        return;
+    inFileIndex = fileIdx;
+    inFileExpectedSize = fileSize;
+    inFileReceivedSize = 0;
+    [inFilePaths addObject:path];
+}
+static void handleIncomingFileChunk(const char *args) {
+    uint32_t batchId = 0, fileIdx = 0;
+    int offset = 0;
+    if (sscanf(args, "%u %u %n", &batchId, &fileIdx, &offset) < 2 || offset <= 0)
+        return;
+    if (!inFileHandle || batchId != inFileBatchId || fileIdx != inFileIndex)
+        return;
+    NSString *b64 = [NSString stringWithUTF8String:args + offset];
+    if (!b64.length)
+        return;
+    NSData *chunk = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+    if (!chunk.length || inFileReceivedSize + chunk.length > inFileExpectedSize)
+        return;
+    [inFileHandle writeData:chunk];
+    inFileReceivedSize += chunk.length;
+}
+static void handleIncomingFileEnd(const char *args) {
+    uint32_t batchId = 0;
+    if (sscanf(args, "%u", &batchId) != 1 || batchId != inFileBatchId)
+        return;
+    closeIncomingFile();
+    if (!inFilePaths.count)
+        return;
+    NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:inFilePaths.count];
+    for (NSString *p in inFilePaths)
+        [urls addObject:[NSURL fileURLWithPath:p]];
+    NSPasteboard *pb = NSPasteboard.generalPasteboard;
+    [pb clearContents];
+    if ([pb writeObjects:urls]) {
+        atomic_store(&lastInjectedPasteboardCount, (long)pb.changeCount);
+        fprintf(stderr, "clip win->mac files=%lu\n", (unsigned long)urls.count);
+    }
+    inFilePaths = nil;
+    inFileBatchDir = nil;
 }
 static void injectTextBase64(const char *b64) {
     if (!b64 || !*b64)
@@ -246,6 +367,12 @@ static void input(const char *line) {
         injectTextBase64(line + 2);
     else if (line[0] == 'C' && line[1] == ' ')
         setPasteboardBase64(line + 2);
+    else if (strncmp(line, "FS ", 3) == 0)
+        handleIncomingFileStart(line + 3);
+    else if (strncmp(line, "FC ", 3) == 0)
+        handleIncomingFileChunk(line + 3);
+    else if (strncmp(line, "FE ", 3) == 0)
+        handleIncomingFileEnd(line + 3);
     else if (sscanf(line, "A %d", &a) == 1)
         atomic_store(&audioMuted, a == 0);
     else if (sscanf(line, "P %d", &a) == 1) {
