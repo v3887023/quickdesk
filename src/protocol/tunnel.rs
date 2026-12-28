@@ -27,6 +27,7 @@ pub const ONLINE_PORT: u16 = 21115;
 pub const RELAY_PORT: u16 = 21117;
 pub const LAN_DIRECT_PORT: u16 = 21188;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
 const P2P_CONNECT_TIMEOUT: Duration = Duration::from_millis(1600);
 const SHARE_RETRY_DELAY: Duration = Duration::from_millis(750);
 
@@ -373,7 +374,7 @@ async fn receive_handshake(
     // A clean TCP FIN before the first message is still an incomplete handshake.
     // Preserve the I/O kind for retry policy, without retrying bad identities or login.
     Ok(stream
-        .recv_proto::<Message>(CONNECT_TIMEOUT)
+        .recv_proto::<Message>(HANDSHAKE_TIMEOUT)
         .await?
         .ok_or_else(|| {
             span.mark("setup_peer_eof");

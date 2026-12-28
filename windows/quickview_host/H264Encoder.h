@@ -269,14 +269,25 @@ class H264Encoder {
             gop.vt = VT_UI4;
             gop.ulVal = 120;
             capi->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
+            VARIANT rc{};
+            rc.vt = VT_UI4;
+            rc.ulVal = eAVEncCommonRateControlMode_PeakConstrainedVBR;
+            if (FAILED(capi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &rc))) {
+                rc.ulVal = eAVEncCommonRateControlMode_CBR;
+                capi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &rc);
+            }
             VARIANT br{};
             br.vt = VT_UI4;
             br.ulVal = UINT32(bitrateKbps_ * 1000);
             capi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &br);
-            VARIANT q{};
-            q.vt = VT_UI4;
-            q.ulVal = 88;
-            capi->SetValue(&CODECAPI_AVEncCommonQuality, &q);
+            VARIANT maxBr{};
+            maxBr.vt = VT_UI4;
+            maxBr.ulVal = UINT32(bitrateKbps_ * 1200);
+            capi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &maxBr);
+            VARIANT vbv{};
+            vbv.vt = VT_UI4;
+            vbv.ulVal = UINT32((bitrateKbps_ * 1000) / 4);
+            capi->SetValue(&CODECAPI_AVEncCommonBufferSize, &vbv);
         }
 
         if (isAsync_) {
@@ -384,6 +395,10 @@ public:
             br.vt = VT_UI4;
             br.ulVal = UINT32(bitrateKbps_ * 1000);
             codecApi_->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &br);
+            VARIANT maxBr{};
+            maxBr.vt = VT_UI4;
+            maxBr.ulVal = UINT32(bitrateKbps_ * 1200);
+            codecApi_->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &maxBr);
         }
     }
 

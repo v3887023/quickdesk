@@ -261,7 +261,7 @@ async fn run_relay(
                 );
                 tokio::select! {
                     _ = cancel.cancelled() => return Ok(()),
-                    _ = tokio::time::sleep(Duration::from_secs(attempt as u64)) => {}
+                    _ = tokio::time::sleep(Duration::from_millis(if attempt <= 1 { 800 } else { 1500 })) => {}
                 }
                 continue;
             }
@@ -503,7 +503,7 @@ async fn run_relay(
         );
         tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
-            _ = tokio::time::sleep(Duration::from_secs(attempt as u64)) => {}
+            _ = tokio::time::sleep(Duration::from_millis(if attempt <= 1 { 800 } else { 1500 })) => {}
         }
     }
 }
