@@ -21,6 +21,7 @@
 #include "DxgiCapture.h"
 #include "H264Encoder.h"
 #include "LoopbackAudio.h"
+#include "PrivacyOverlay.h"
 #include "WinInput.h"
 
 namespace quickview_host {
@@ -81,6 +82,7 @@ static uint64_t hton64(uint64_t v) {
 struct ClipLoopCtx {
     quickview::ClipboardSync *clip = nullptr;
     WinInput *input = nullptr;
+    PrivacyOverlay *privacy = nullptr;
     HANDLE parentProc = nullptr;
     std::atomic<uint32_t> fileBatchSeq{0};
     HWND hwnd = nullptr;
@@ -88,6 +90,7 @@ struct ClipLoopCtx {
 
 static ClipLoopCtx g_clipCtx;
 static constexpr UINT kClipApplyMsg = WM_APP + 10;
+static constexpr UINT kPrivacyMsg = WM_APP + 11;
 
 static void sendHostClipboard(HWND hwnd) {
     if (!g_clipCtx.clip || g_stopping.load(std::memory_order_relaxed))
@@ -173,11 +176,23 @@ static LRESULT CALLBACK clipWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_clipCtx.clip->applyIncoming(hwnd);
         return 0;
     }
+    if (msg == kPrivacyMsg) {
+        if (g_clipCtx.input && g_clipCtx.privacy) {
+            int req = g_clipCtx.input->privacyToggleReq.exchange(-1, std::memory_order_relaxed);
+            if (req == 1)
+                g_clipCtx.privacy->enable();
+            else if (req == 0)
+                g_clipCtx.privacy->disable();
+        }
+        return 0;
+    }
     if (msg == WM_CLIPBOARDUPDATE) {
         sendHostClipboard(hwnd);
         return 0;
     }
     if (msg == WM_TIMER) {
+        if (g_clipCtx.privacy)
+            g_clipCtx.privacy->refreshBounds();
         if (g_stopping.load(std::memory_order_relaxed) ||
             (g_clipCtx.parentProc && WaitForSingleObject(g_clipCtx.parentProc, 0) == WAIT_OBJECT_0)) {
             g_stopping.store(true, std::memory_order_relaxed);
@@ -195,6 +210,7 @@ int wmain(int argc, wchar_t **argv) {
 
     int bitrateKbps = 24000;
     bool enableAudio = true;
+    bool privacyScreen = false;
     DWORD parentPid = 0;
     UINT reqW = 0, reqH = 0;
     int reqDpi = 0;
@@ -205,6 +221,8 @@ int wmain(int argc, wchar_t **argv) {
             bitrateKbps = _wtoi(argv[++i]);
         } else if (a == L"--no-audio") {
             enableAudio = false;
+        } else if (a == L"--privacy-screen") {
+            privacyScreen = true;
         } else if (a == L"--parent-pid" && i + 1 < argc) {
             parentPid = DWORD(_wtol(argv[++i]));
         } else if (a == L"--req-display" && i + 1 < argc) {
@@ -330,6 +348,8 @@ int wmain(int argc, wchar_t **argv) {
             g_clipCtx.parentProc = OpenProcess(SYNCHRONIZE, FALSE, parentPid);
 
         std::thread msgThread([&]() {
+            PrivacyOverlay privacyOverlay;
+            g_clipCtx.privacy = &privacyOverlay;
             WNDCLASSW wc{};
             wc.lpfnWndProc = clipWndProc;
             wc.lpszClassName = L"QuickViewHostClip";
@@ -338,6 +358,9 @@ int wmain(int argc, wchar_t **argv) {
             g_clipCtx.hwnd = hwnd;
             if (hwnd) {
                 winInput.setClipWindow(hwnd, kClipApplyMsg);
+                winInput.setPrivacyMsg(kPrivacyMsg);
+                if (privacyScreen)
+                    privacyOverlay.enable();
                 AddClipboardFormatListener(hwnd);
                 SetTimer(hwnd, 1, 250, nullptr);
                 MSG msg{};
@@ -347,6 +370,7 @@ int wmain(int argc, wchar_t **argv) {
                 DestroyWindow(hwnd);
             }
             g_clipCtx.hwnd = nullptr;
+            g_clipCtx.privacy = nullptr;
         });
 
         LoopbackAudio audio;

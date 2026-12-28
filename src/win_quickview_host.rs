@@ -10,8 +10,11 @@ use crate::protocol::tunnel::{
 use anyhow::{bail, ensure, Context, Result};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static ACTIVE_QV_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::process::Command;
@@ -609,6 +612,16 @@ mod console_spawn {
         ) -> i32;
     }
 
+    #[link(name = "user32")]
+    extern "system" {
+        fn LockWorkStation() -> i32;
+    }
+
+    #[link(name = "wtsapi32")]
+    extern "system" {
+        fn WTSQueryUserToken(session_id: u32, ph_token: *mut Handle) -> i32;
+    }
+
     pub fn is_running_in_session_zero() -> bool {
         let mut sid: u32 = 1;
         unsafe {
@@ -819,6 +832,74 @@ mod console_spawn {
             ))
         }
     }
+
+    pub fn lock_console_workstation() -> bool {
+        if !is_running_in_session_zero() {
+            return unsafe { LockWorkStation() != 0 };
+        }
+        unsafe {
+            let console_sid = WTSGetActiveConsoleSessionId();
+            if console_sid == 0xFFFF_FFFF {
+                return false;
+            }
+            let mut user_tok: Handle = null_mut();
+            if WTSQueryUserToken(console_sid, &mut user_tok) == 0 || user_tok.is_null() {
+                return false;
+            }
+            let mut cmd_wide: Vec<u16> = "C:\\Windows\\System32\\rundll32.exe user32.dll,LockWorkStation"
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            let mut desktop_wide: Vec<u16> =
+                "winsta0\\default".encode_utf16().chain(Some(0)).collect();
+            let si = StartupInfoW {
+                cb: std::mem::size_of::<StartupInfoW>() as u32,
+                lp_reserved: null_mut(),
+                lp_desktop: desktop_wide.as_mut_ptr(),
+                lp_title: null_mut(),
+                dw_x: 0,
+                dw_y: 0,
+                dw_x_size: 0,
+                dw_y_size: 0,
+                dw_x_count_chars: 0,
+                dw_y_count_chars: 0,
+                dw_fill_attribute: 0,
+                dw_flags: 0x0000_0001, // STARTF_USESHOWWINDOW
+                w_show_window: 0,
+                cb_reserved2: 0,
+                lp_reserved2: null_mut(),
+                h_std_input: null_mut(),
+                h_std_output: null_mut(),
+                h_std_error: null_mut(),
+            };
+            let mut pi = ProcessInformation {
+                h_process: null_mut(),
+                h_thread: null_mut(),
+                dw_process_id: 0,
+                dw_thread_id: 0,
+            };
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let ok = CreateProcessAsUserW(
+                user_tok,
+                null(),
+                cmd_wide.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                CREATE_NO_WINDOW,
+                null(),
+                null(),
+                &si,
+                &mut pi,
+            ) != 0;
+            CloseHandle(user_tok);
+            if ok {
+                CloseHandle(pi.h_thread);
+                CloseHandle(pi.h_process);
+            }
+            ok
+        }
+    }
 }
 
 pub async fn handle_session(
@@ -838,6 +919,7 @@ pub async fn handle_session(
         bail!("缺少 QuickViewHost.exe");
     }
 
+    let host_cfg = crate::config::load_config().host;
     let in_session_zero = console_spawn::is_running_in_session_zero();
     let (_display_guard, active_dims) = if !in_session_zero {
         let (guard, dims, did_switch) =
@@ -872,6 +954,9 @@ pub async fn handle_session(
     ];
     if disable_audio {
         args.push("--no-audio".to_string());
+    }
+    if host_cfg.quickview_privacy_screen {
+        args.push("--privacy-screen".to_string());
     }
     if in_session_zero {
         if let Some((w, h, dpi)) = requested_display {
@@ -988,8 +1073,22 @@ pub async fn handle_session(
 
     let traffic = Arc::new(BridgeTraffic::default());
     let started_at = Instant::now();
+    struct ActiveSessionCounter;
+    impl Drop for ActiveSessionCounter {
+        fn drop(&mut self) {
+            ACTIVE_QV_SESSIONS.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    ACTIVE_QV_SESSIONS.fetch_add(1, Ordering::SeqCst);
+    let active_counter = ActiveSessionCounter;
+
+    if host_cfg.quickview_privacy_screen {
+        (callbacks.on_log)("已启用 QuickView 隐私屏（本机实体屏黑屏）".to_string());
+    }
+
     let res = bridge_encrypted_tcp_with_stats(stream, local_tcp, cancel, Some(traffic.clone())).await;
     child.graceful_stop(Duration::from_millis(1500)).await;
+    drop(active_counter);
 
     let dur_ms = started_at.elapsed().as_millis().max(1) as u64;
     let tx_bytes = traffic.tx_bytes.load(std::sync::atomic::Ordering::Relaxed);
@@ -1014,6 +1113,14 @@ pub async fn handle_session(
         tx_mb,
         avg_kbps as f64 / 1000.0
     ));
+    if ACTIVE_QV_SESSIONS.load(Ordering::SeqCst) == 0
+        && crate::config::load_config().host.quickview_lock_on_disconnect
+    {
+        if console_spawn::lock_console_workstation() {
+            span.mark("win_lock_on_disconnect");
+            (callbacks.on_log)("QuickView 已断开，已自动锁定本机屏幕".to_string());
+        }
+    }
     res
 }
 

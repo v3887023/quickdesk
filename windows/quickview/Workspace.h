@@ -9,6 +9,7 @@ namespace quickview::workspace {
 inline DWORD owner = 0;
 inline constexpr UINT cursorMessage = WM_APP + 0x473;
 inline constexpr UINT sasMessage = WM_APP + 0x474;
+inline constexpr UINT privacyMessage = WM_APP + 0x475;
 
 inline UINT_PTR decimal(const wchar_t *name) {
     wchar_t text[32]{};

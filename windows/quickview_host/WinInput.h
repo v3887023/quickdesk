@@ -150,6 +150,8 @@ public:
     std::atomic<int> requestedBitrateKbps{0};
     std::atomic<bool> audioMuted{false};
     std::atomic<UINT> clipNotifyMsg_{0};
+    std::atomic<int> privacyToggleReq{-1};
+    std::atomic<UINT> privacyNotifyMsg_{0};
 
     WinInput(quickview::ClipboardSync &clip, int ox, int oy, UINT w, UINT h)
         : originX_(ox), originY_(oy), width_(w), height_(h), clip_(clip) {
@@ -164,6 +166,10 @@ public:
     void setClipWindow(HWND hwnd, UINT msg) {
         clipHwnd_ = hwnd;
         clipNotifyMsg_.store(msg, std::memory_order_relaxed);
+    }
+
+    void setPrivacyMsg(UINT msg) {
+        privacyNotifyMsg_.store(msg, std::memory_order_relaxed);
     }
 
     void releaseAll() {
@@ -264,6 +270,10 @@ public:
             requestedBitrateKbps.store(a, std::memory_order_relaxed);
         } else if (sscanf_s(line, "A %d", &a) == 1) {
             audioMuted.store(a == 0, std::memory_order_relaxed);
+        } else if (sscanf_s(line, "V %d", &a) == 1) {
+            privacyToggleReq.store(a != 0 ? 1 : 0, std::memory_order_relaxed);
+            if (clipHwnd_ && privacyNotifyMsg_.load(std::memory_order_relaxed))
+                PostMessage(clipHwnd_, privacyNotifyMsg_.load(std::memory_order_relaxed), 0, 0);
         } else if (line[0] == 'r') {
             releaseAll();
         }

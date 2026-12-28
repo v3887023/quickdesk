@@ -20,6 +20,8 @@ export interface HostConfig {
   allowed_ports: number[];
   fallback_password: string;
   trusted_clients: TrustedClient[];
+  quickview_privacy_screen?: boolean;
+  quickview_lock_on_disconnect?: boolean;
 }
 
 export type RdpClient = "mstsc" | "quickrdp";

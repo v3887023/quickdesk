@@ -296,3 +296,45 @@ pub async fn install_host_autostart(
     emit_state_and_tray(&app, &backend);
     Ok(msg)
 }
+
+#[tauri::command]
+pub fn set_host_privacy_options(
+    app: AppHandle,
+    backend: State<'_, Arc<AppBackend>>,
+    privacy_screen: Option<bool>,
+    lock_on_disconnect: Option<bool>,
+) -> Result<String, String> {
+    crate::edition::require_standard()?;
+    let msg = {
+        let mut g = backend.config.lock().unwrap();
+        let mut parts = Vec::new();
+        if let Some(v) = privacy_screen {
+            g.host.quickview_privacy_screen = v;
+            parts.push(if v {
+                "已开启 QuickView 隐私屏（远控时实体屏黑屏）"
+            } else {
+                "已关闭 QuickView 隐私屏"
+            });
+        }
+        if let Some(v) = lock_on_disconnect {
+            g.host.quickview_lock_on_disconnect = v;
+            parts.push(if v {
+                "已开启 QuickView 断开后自动锁屏"
+            } else {
+                "已关闭 QuickView 断开后自动锁屏"
+            });
+        }
+        save_config(&g).map_err(|e| format!("{e}"))?;
+        parts.join("；")
+    };
+    #[cfg(windows)]
+    if !crate::edition::DEV {
+        let _ = crate::agent::query_system_agent("reload");
+    }
+    emit_state_and_tray(&app, &backend);
+    Ok(if msg.is_empty() {
+        "配置已保存".to_string()
+    } else {
+        msg
+    })
+}

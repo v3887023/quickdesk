@@ -143,6 +143,24 @@ export function HostView({ snap, onToast }: HostViewProps) {
               onToggle: () => api.installHostAutostart(!snap.host_service_installed),
             },
             {
+              key: "qv-privacy",
+              label: "QuickView 隐私屏（远控时实体屏黑屏）",
+              title: "远控期间把公司显示器遮蔽为纯黑，远程画面完全不受影响；断开连接后自动恢复",
+              checked: Boolean(host.quickview_privacy_screen),
+              onToggle: () =>
+                api.setHostPrivacyOptions({ privacyScreen: !host.quickview_privacy_screen }),
+            },
+            {
+              key: "qv-autolock",
+              label: "QuickView 断开后自动锁屏",
+              title: "QuickView 远程会话全部断开后自动锁定本机 Windows（配合 SYSTEM 服务可在锁屏状态下再次连入解锁）",
+              checked: Boolean(host.quickview_lock_on_disconnect),
+              onToggle: () =>
+                api.setHostPrivacyOptions({
+                  lockOnDisconnect: !host.quickview_lock_on_disconnect,
+                }),
+            },
+            {
               key: "gpu",
               label: "RDP 硬件加速 (GPU)",
               title: "开启 Windows 远程桌面与 GPU 硬件编码（H.264 / AVC444），提升清晰度并降低 CPU 占用",

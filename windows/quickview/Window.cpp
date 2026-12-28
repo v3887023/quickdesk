@@ -129,6 +129,11 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     transmit("SAS\n", 4);
                 return 0;
             }
+            if (msg == workspace::privacyMessage) {
+                if (workspace::owner && !lp && workspace::validPanel(viewParent) && hasImage && !stopping)
+                    transmit(wp ? "V 1\n" : "V 0\n", 4);
+                return 0;
+            }
             if (msg == WM_GETDLGCODE)
                 return DLGC_WANTALLKEYS | DLGC_WANTARROWS | DLGC_WANTTAB;
             if (msg == WM_DPICHANGED_AFTERPARENT || msg == WM_DPICHANGED) {

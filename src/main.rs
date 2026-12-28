@@ -433,6 +433,7 @@ fn main() {
             commands::generate_pair_code,
             commands::remove_trusted_client,
             commands::install_host_autostart,
+            commands::set_host_privacy_options,
             commands::set_rdp_gpu,
             commands::set_rdp_disconnect_guard,
             commands::set_rdp_60fps,

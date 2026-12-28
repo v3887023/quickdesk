@@ -39,6 +39,10 @@ pub struct HostConfig {
     pub fallback_password: String,
     #[serde(default)]
     pub trusted_clients: Vec<TrustedClient>,
+    #[serde(default)]
+    pub quickview_privacy_screen: bool,
+    #[serde(default)]
+    pub quickview_lock_on_disconnect: bool,
 }
 
 impl Default for HostConfig {
@@ -51,6 +55,8 @@ impl Default for HostConfig {
             allowed_ports: default_allowed_ports(),
             fallback_password: String::new(),
             trusted_clients: Vec::new(),
+            quickview_privacy_screen: false,
+            quickview_lock_on_disconnect: false,
         }
     }
 }

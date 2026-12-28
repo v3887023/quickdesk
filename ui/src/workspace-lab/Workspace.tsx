@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AppWindow, ArrowRight, Check, KeyRound, Maximize, Minimize, Minus, MonitorCog, Monitor, MousePointer2, Power, Square, X } from "lucide-react";
+import { AppWindow, ArrowRight, Check, EyeOff, KeyRound, Maximize, Minimize, Minus, MonitorCog, Monitor, MousePointer2, Power, Square, X } from "lucide-react";
 import { isDevInstance } from "../api";
 import { useWorkspace, useCutout, type Props, type WorkspaceTab } from "./bridge";
 import { DisplaySettings } from "./DisplaySettings";
@@ -51,9 +51,16 @@ function TabMenu({ state, send, anchor, tab }: Props & { anchor: Anchor; tab: Wo
           </button>;
         })}
         <div className="dropdown-sep" />
-        {!tab.isMac && <button className="dropdown-item" disabled={!!state.retry} onClick={() => send("sendSas", { index })}>
-          <KeyRound size={15} />发送 Ctrl+Alt+Del
-        </button>}
+        {!tab.isMac && <>
+          <button className="dropdown-item" role="menuitemcheckbox" aria-checked={!!tab.privacyScreen}
+            disabled={!!state.retry} onClick={() => send("togglePrivacy", { index })}>
+            <EyeOff size={15} />隐私屏（本机黑屏）
+            <Check size={14} style={{ marginLeft: "auto" }} visibility={tab.privacyScreen ? "visible" : "hidden"} />
+          </button>
+          <button className="dropdown-item" disabled={!!state.retry} onClick={() => send("sendSas", { index })}>
+            <KeyRound size={15} />发送 Ctrl+Alt+Del
+          </button>
+        </>}
       </> :
       <button className="dropdown-item" autoFocus disabled={!state.layout || !!state.retry} onClick={() => send("settings", { index })}><MonitorCog size={15} />显示设置</button>}
     {state.tabs.length > 1 && <button className="dropdown-item" onClick={() => send("detach", { index })}><AppWindow size={15} />移至新窗口</button>}
