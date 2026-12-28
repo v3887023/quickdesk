@@ -289,15 +289,15 @@ fn trigger_agent_restart_task() {
 $inner = @'
 $p = {pid}
 Wait-Process -Id $p -Timeout 10 -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 500
-for ($i = 0; $i -lt 20; $i++) {{
+Start-Sleep -Milliseconds 200
+for ($i = 0; $i -lt 30; $i++) {{
     $t = Get-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue
     if (!$t) {{ break }}
     if ($t.State -ne 'Running') {{
         Start-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue
         break
     }}
-    Start-Sleep -Milliseconds 300
+    Start-Sleep -Milliseconds 150
 }}
 Unregister-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgentRestart' -Confirm:$false -ErrorAction SilentlyContinue
 '@
@@ -506,9 +506,9 @@ pub(crate) fn run_headless_agent(args: &[String]) -> i32 {
                             || restart_requested.load(std::sync::atomic::Ordering::SeqCst)
                         {
                             cancel.cancel();
-                            let _ = tokio::time::timeout(Duration::from_secs(3), host_task).await;
+                            let _ = tokio::time::timeout(Duration::from_secs(2), host_task).await;
                             if let Some(lt) = lan_task {
-                                let _ = tokio::time::timeout(Duration::from_secs(2), lt).await;
+                                let _ = tokio::time::timeout(Duration::from_secs(1), lt).await;
                             }
                             break;
                         }
@@ -520,7 +520,7 @@ pub(crate) fn run_headless_agent(args: &[String]) -> i32 {
             }
         }
     });
-    drop(rt);
+    rt.shutdown_timeout(Duration::from_millis(800));
     #[cfg(windows)]
     if should_restart {
         trigger_agent_restart_task();
