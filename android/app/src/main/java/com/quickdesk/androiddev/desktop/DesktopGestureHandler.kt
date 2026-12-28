@@ -80,7 +80,7 @@ internal class DesktopGestureHandler(
     private var lastTapRemoteY = 0f
 
     private val longPressRunnable = Runnable {
-        if (!multi && !moved && host.touchMode && !host.readOnly && touchStartedInImage) {
+        if (!multi && !moved && host.touchMode && !host.readOnly && !host.keyboardOpen && touchStartedInImage) {
             longPressed = true
             drag = true
             host.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -116,11 +116,11 @@ internal class DesktopGestureHandler(
                 touchStartedInEdgeGuard = host.height > 0 && (y < edgeGuardPx || y > host.height - edgeGuardPx)
                 if (host.touchMode && touchStartedInImage) {
                     host.placeCursorFromView(x, y)
-                    if (!host.readOnly && host.currentZoom() <= 1.01f) {
+                    if (!host.readOnly && !host.keyboardOpen && host.currentZoom() <= 1.01f) {
                         host.sendPointerAction(0)
                     }
                 }
-                if (host.touchMode && !host.readOnly && touchStartedInImage && !touchStartedInEdgeGuard) {
+                if (host.touchMode && !host.readOnly && !host.keyboardOpen && touchStartedInImage && !touchStartedInEdgeGuard) {
                     val delay = if (host.currentZoom() > 1.01f) 250L else 220L
                     handler.postDelayed(longPressRunnable, delay)
                 }
@@ -191,7 +191,7 @@ internal class DesktopGestureHandler(
                     return true
                 }
 
-                if ((host.touchMode && host.currentZoom() > 1.01f) || host.readOnly) {
+                if (host.keyboardOpen || (host.touchMode && host.currentZoom() > 1.01f) || host.readOnly) {
                     host.panViewport(x - lastX, y - lastY)
                     lastX = x
                     lastY = y

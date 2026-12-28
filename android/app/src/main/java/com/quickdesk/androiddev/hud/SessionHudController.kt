@@ -207,7 +207,7 @@ internal class SessionHudController(
             onHeightChanged = { h ->
                 if (currentKbdBarHeightPx != h) {
                     currentKbdBarHeightPx = h
-                    syncDesktopImeLift()
+                    syncDesktopKeyboardOverlay()
                 }
             },
             onHide = { toggleKeyboard(false) }
@@ -376,12 +376,12 @@ internal class SessionHudController(
                 keyboardBar.layoutParams = lp
             }
         }
-        syncDesktopImeLift()
+        syncDesktopKeyboardOverlay()
     }
 
-    private fun syncDesktopImeLift() {
+    private fun syncDesktopKeyboardOverlay() {
         val totalBottom = if (kbdOpen) currentImeBottomPx + currentKbdBarHeightPx else 0
-        desktopView.setImeBottomInset(totalBottom)
+        desktopView.setKeyboardOverlay(kbdOpen, totalBottom)
     }
 
     private fun wakeBalls(reschedule: Boolean) {
@@ -405,7 +405,7 @@ internal class SessionHudController(
             keyboardBar.visibility = View.VISIBLE
             onImeInsetChanged(currentImeBottomPx)
             keyboardBar.openInMode(KeyboardBarView.Mode.IME)
-            syncDesktopImeLift()
+            syncDesktopKeyboardOverlay()
         } else {
             keyboardBar.resetModifiers()
             keyboardBar.visibility = View.GONE
@@ -413,7 +413,7 @@ internal class SessionHudController(
             val imm = context.getSystemService(InputMethodManager::class.java)
             imm.hideSoftInputFromWindow(directImeView.windowToken, 0)
             onImeInsetChanged(currentImeBottomPx)
-            syncDesktopImeLift()
+            syncDesktopKeyboardOverlay()
         }
     }
 }

@@ -60,9 +60,10 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
     private var extraPanY = 0f
     private var vmTipMaxX = 0f
     private var vmTipMaxY = 0f
+    var keyboardOpen: Boolean = false
+        private set
     private var imeBottomInsetPx = 0
-    private var imeLiftY = 0f
-    private var imeLiftAnimator: ValueAnimator? = null
+    private var panSettleAnimator: ValueAnimator? = null
 
     var sessionActive: Boolean = false
         set(value) {
@@ -317,10 +318,10 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         pendingScheduledSpec = null
         pointerGenSynced = -1
         cancelZoomBounce()
-        imeLiftAnimator?.cancel()
-        imeLiftAnimator = null
+        panSettleAnimator?.cancel()
+        panSettleAnimator = null
+        keyboardOpen = false
         imeBottomInsetPx = 0
-        imeLiftY = 0f
         zoom = 1f
         panX = 0f
         panY = 0f
@@ -357,10 +358,10 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
 
     fun resetZoom() {
         cancelZoomBounce()
-        imeLiftAnimator?.cancel()
-        imeLiftAnimator = null
+        panSettleAnimator?.cancel()
+        panSettleAnimator = null
+        keyboardOpen = false
         imeBottomInsetPx = 0
-        imeLiftY = 0f
         zoom = 1f
         panX = 0f
         panY = 0f
@@ -399,31 +400,47 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         applyTextureTransform()
     }
 
-    fun setImeBottomInset(bottomPx: Int) {
-        val clamped = bottomPx.coerceAtLeast(0)
-        if (clamped == imeBottomInsetPx && (clamped > 0 || imeLiftY == 0f)) return
+    fun setKeyboardOverlay(open: Boolean, bottomPx: Int) {
+        val clamped = if (open) bottomPx.coerceAtLeast(0) else 0
+        val wasOpen = keyboardOpen
+        keyboardOpen = open
         imeBottomInsetPx = clamped
-        val targetLift = if (clamped <= 0 || desktopWidth <= 0 || desktopHeight <= 0 || width <= 0 || height <= 0) {
-            0f
-        } else {
-            val fit = min(width.toFloat() / desktopWidth, height.toFloat() / desktopHeight)
-            val h = desktopHeight * fit * zoom
-            val naturalBottom = (height + h) / 2f + panY + extraPanY
-            val visibleBottom = (height - clamped).toFloat()
-            val needed = max(0f, naturalBottom - visibleBottom)
-            -min(needed, height * 0.65f)
+        if (open) {
+            panSettleAnimator?.cancel()
+            panSettleAnimator = null
+            return
         }
-        imeLiftAnimator?.cancel()
-        if (kotlin.math.abs(targetLift - imeLiftY) < 0.5f) {
-            imeLiftY = targetLift
+        if (!wasOpen) return
+        if (desktopWidth <= 0 || desktopHeight <= 0 || width <= 0 || height <= 0) {
+            panX = 0f
+            panY = 0f
+            return
+        }
+        val fit = min(width.toFloat() / desktopWidth, height.toFloat() / desktopHeight)
+        val w = desktopWidth * fit * zoom
+        val h = desktopHeight * fit * zoom
+        val maxX = max(0f, (w - width) / 2f)
+        val maxY = max(0f, (h - height) / 2f)
+        val overscrollX = if (zoom > 1.01f) min(width * 0.16f, 96f * density) else 0f
+        val overscrollY = if (zoom > 1.01f) min(height * 0.22f, 110f * density) else 0f
+        val startX = panX
+        val startY = panY
+        val targetX = clamp(startX, -(maxX + overscrollX), maxX + overscrollX)
+        val targetY = clamp(startY, -(maxY + overscrollY), maxY + overscrollY)
+        if (kotlin.math.abs(targetX - startX) < 0.5f && kotlin.math.abs(targetY - startY) < 0.5f) {
+            panX = targetX
+            panY = targetY
             applyTextureTransform()
             return
         }
-        imeLiftAnimator = ValueAnimator.ofFloat(imeLiftY, targetLift).apply {
+        panSettleAnimator?.cancel()
+        panSettleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 180L
             interpolator = DecelerateInterpolator(2f)
             addUpdateListener { anim ->
-                imeLiftY = anim.animatedValue as Float
+                val t = anim.animatedValue as Float
+                panX = startX + (targetX - startX) * t
+                panY = startY + (targetY - startY) * t
                 applyTextureTransform()
             }
             start()
@@ -495,7 +512,9 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
     }
 
     fun panViewport(dx: Float, dy: Float) {
-        if (desktopWidth <= 0 || desktopHeight <= 0 || zoom <= 1.01f) return
+        if (desktopWidth <= 0 || desktopHeight <= 0 || (zoom <= 1.01f && !keyboardOpen)) return
+        panSettleAnimator?.cancel()
+        panSettleAnimator = null
         panX += dx
         panY += dy
         applyTextureTransform()
@@ -503,6 +522,8 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
 
     fun panAndZoomAround(panDx: Float, panDy: Float, pivotX: Float, pivotY: Float, factor: Float) {
         cancelZoomBounce()
+        panSettleAnimator?.cancel()
+        panSettleAnimator = null
         val oldZoom = zoom
         val target = oldZoom * factor
         val dampedFactor = if (target < 1f && factor < 1f) {
@@ -511,7 +532,7 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
             factor
         }
         zoom = clamp(oldZoom * dampedFactor, 0.80f, 4f)
-        if (zoom > 1f) {
+        if (zoom > 1f || keyboardOpen) {
             panX += panDx
             panY += panDy
             val ratio = zoom / oldZoom
@@ -628,9 +649,8 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         cancelZoomBounce()
-        imeLiftAnimator?.cancel()
-        imeLiftAnimator = null
-        imeLiftY = 0f
+        panSettleAnimator?.cancel()
+        panSettleAnimator = null
         extraPanX = 0f
         extraPanY = 0f
         applyTextureTransform()
@@ -648,8 +668,14 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         val maxY = max(0f, (h - height) / 2f)
         val overscrollX = if (zoom > 1.01f) min(width * 0.16f, 96f * density) else 0f
         val overscrollY = if (zoom > 1.01f) min(height * 0.22f, 110f * density) else 0f
-        panX = clamp(panX, -(maxX + overscrollX), maxX + overscrollX)
-        panY = clamp(panY, -(maxY + overscrollY), maxY + overscrollY)
+        val kbdPanX = if (keyboardOpen) width * 0.35f else 0f
+        val kbdPanUp = if (keyboardOpen) max(imeBottomInsetPx.toFloat(), height * 0.55f) else 0f
+        val kbdPanDown = if (keyboardOpen) height * 0.15f else 0f
+        val limitX = maxX + max(overscrollX, kbdPanX)
+        val limitUp = maxY + max(overscrollY, kbdPanUp)
+        val limitDown = maxY + max(overscrollY, kbdPanDown)
+        panX = clamp(panX, -limitX, limitX)
+        panY = clamp(panY, -limitUp, limitDown)
         val rightLimit = min(width.toFloat(), (width + w) / 2f)
         val bottomLimit = min(height.toFloat(), (height + h) / 2f)
         val maxExtraX = if (vmTipMaxX > 0f) max(0f, rightLimit - vmTipMaxX) else 0f
@@ -657,7 +683,7 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         extraPanX = clamp(extraPanX, -maxExtraX, 0f)
         extraPanY = clamp(extraPanY, -maxExtraY, 0f)
         val left = (width - w) / 2f + panX + extraPanX
-        val top = (height - h) / 2f + panY + extraPanY + imeLiftY
+        val top = (height - h) / 2f + panY + extraPanY
         imageArea.set(left, top, left + w, top + h)
     }
 
