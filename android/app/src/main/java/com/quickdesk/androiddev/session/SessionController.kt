@@ -35,7 +35,7 @@ internal class SessionController(
     )
 
     private val ui = Handler(Looper.getMainLooper())
-    private val retryDelaysMs = longArrayOf(1000L, 2000L, 4000L)
+    private val retryDelaysMs = longArrayOf(600L, 1200L, 2500L)
 
     private var activeParams: ActiveParams? = null
     private var activeDeviceId: String? = null

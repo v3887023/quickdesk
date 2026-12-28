@@ -286,6 +286,7 @@ struct CachedFrame {
     };
     let mut traffic_window_start = Instant::now();
     let mut traffic_window_total = 0u64;
+    let mut remote_eof = false;
 
     while !state.cancelled.load(Ordering::Relaxed) {
         let (rx_total, tx_total) = qv.traffic_bytes();
@@ -328,7 +329,10 @@ struct CachedFrame {
         let mut pkt_hdr = [0u8; 16];
         match read_exact_or_timeout(&mut reader, &mut pkt_hdr, state) {
             Ok(true) => {}
-            Ok(false) => break,
+            Ok(false) => {
+                remote_eof = !state.cancelled.load(Ordering::Relaxed);
+                break;
+            }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
                 if Instant::now().duration_since(ps.last_presented_at) >= Duration::from_millis(1500)
                     && state.live_fps.load(Ordering::Relaxed) != 0
@@ -352,12 +356,16 @@ struct CachedFrame {
         let len = (n & !FLAG_MASK) as usize;
 
         if len == 0 || len > 32 * 1024 * 1024 {
+            remote_eof = !state.cancelled.load(Ordering::Relaxed);
             break;
         }
         payload.resize(len, 0);
         match read_exact_or_timeout(&mut reader, &mut payload, state) {
             Ok(true) => {}
-            Ok(false) => break,
+            Ok(false) => {
+                remote_eof = !state.cancelled.load(Ordering::Relaxed);
+                break;
+            }
             Err(e) => {
                 state.cancelled.store(true, Ordering::Relaxed);
                 let _ = writer_handle.join();
@@ -418,9 +426,13 @@ struct CachedFrame {
         }
     }
 
+    let unexpected_eof = remote_eof && !state.cancelled.load(Ordering::Relaxed);
     state.cancelled.store(true, Ordering::Relaxed);
     let _ = reader.shutdown(Shutdown::Both);
     let _ = writer_handle.join();
+    if unexpected_eof {
+        anyhow::bail!("远端会话已切换或断开");
+    }
     Ok(())
 }
 

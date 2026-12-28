@@ -9,6 +9,10 @@
 #include <vector>
 #include "DesktopSwitch.h"
 
+#ifndef DXGI_ERROR_SESSION_DISCONNECTED
+#define DXGI_ERROR_SESSION_DISCONNECTED ((HRESULT)0x887A0025L)
+#endif
+
 namespace quickview_host {
 
 using Microsoft::WRL::ComPtr;
@@ -29,6 +33,8 @@ class DxgiCapture {
     std::wstring captureDeskName_;
     ULONGLONG lastDeskCheckMs_ = 0;
     ULONGLONG lastDxgiRetryMs_ = 0;
+    DWORD processSessionId_ = 0;
+    bool startedOnConsole_ = false;
     HDC screenDc_ = nullptr;
     HDC memDc_ = nullptr;
     HBITMAP dib_ = nullptr;
@@ -86,24 +92,30 @@ class DxgiCapture {
         }
     }
 
-    bool recreateDuplication(bool *dimensionsChanged = nullptr) {
+    bool recreateDuplication(bool *shouldExit = nullptr) {
         dup_.Reset();
         if (!output1_)
             return false;
-        if (dimensionsChanged) {
+        if (shouldExit) {
             DXGI_OUTPUT_DESC od{};
             if (SUCCEEDED(output1_->GetDesc(&od))) {
                 UINT nw = UINT(od.DesktopCoordinates.right - od.DesktopCoordinates.left) & ~1u;
                 UINT nh = UINT(od.DesktopCoordinates.bottom - od.DesktopCoordinates.top) & ~1u;
                 if (nw >= 200 && nh >= 200 && (nw != width_ || nh != height_)) {
-                    *dimensionsChanged = true;
+                    *shouldExit = true;
                     return false;
                 }
             }
         }
         HRESULT hr = output1_->DuplicateOutput(device_.Get(), &dup_);
-        if (FAILED(hr))
+        if (FAILED(hr)) {
             fprintf(stderr, "DxgiCapture DuplicateOutput hr=0x%08lx\n", hr);
+            if (hr == DXGI_ERROR_SESSION_DISCONNECTED) {
+                fprintf(stderr, "DxgiCapture session disconnected (0x%08lx), exiting\n", hr);
+                if (shouldExit)
+                    *shouldExit = true;
+            }
+        }
         return SUCCEEDED(hr) && dup_;
     }
 
@@ -271,6 +283,9 @@ class DxgiCapture {
 
 public:
     bool init() {
+        ProcessIdToSessionId(GetCurrentProcessId(), &processSessionId_);
+        DWORD activeSid = WTSGetActiveConsoleSessionId();
+        startedOnConsole_ = (processSessionId_ != 0 && activeSid != 0xFFFFFFFFu && activeSid == processSessionId_);
         syncThreadToInputDesktop(captureDesk_, captureDeskName_);
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         for (int outer = 0; outer < 8 && !dup_; ++outer) {
@@ -400,13 +415,21 @@ public:
         ULONGLONG tickMs = GetTickCount64();
         if (tickMs - lastDeskCheckMs_ >= 250) {
             lastDeskCheckMs_ = tickMs;
+            if (startedOnConsole_) {
+                DWORD activeSid = WTSGetActiveConsoleSessionId();
+                if (activeSid != 0xFFFFFFFFu && activeSid != processSessionId_) {
+                    fprintf(stderr, "DxgiCapture console session switched %lu -> %lu, exiting\n",
+                            processSessionId_, activeSid);
+                    return false;
+                }
+            }
             if (syncThreadToInputDesktop(captureDesk_, captureDeskName_)) {
                 releaseGdiDc();
                 if (!useGdi_) {
-                    bool dimsChanged = false;
-                    if (recreateDuplication(&dimsChanged)) {
+                    bool shouldExit = false;
+                    if (recreateDuplication(&shouldExit)) {
                         tempGdiFallback_ = false;
-                    } else if (dimsChanged) {
+                    } else if (shouldExit) {
                         return false;
                     } else {
                         tempGdiFallback_ = true;
@@ -421,11 +444,11 @@ public:
         if (tempGdiFallback_) {
             if (tickMs - lastDxgiRetryMs_ >= 1000) {
                 lastDxgiRetryMs_ = tickMs;
-                bool dimsChanged = false;
-                if (recreateDuplication(&dimsChanged)) {
+                bool shouldExit = false;
+                if (recreateDuplication(&shouldExit)) {
                     tempGdiFallback_ = false;
                     releaseGdiDc();
-                } else if (dimsChanged) {
+                } else if (shouldExit) {
                     return false;
                 }
             }
@@ -436,9 +459,9 @@ public:
             }
         }
         if (!dup_) {
-            bool dimsChanged = false;
-            if (!recreateDuplication(&dimsChanged)) {
-                if (dimsChanged)
+            bool shouldExit = false;
+            if (!recreateDuplication(&shouldExit)) {
+                if (shouldExit)
                     return false;
                 tempGdiFallback_ = true;
                 captureGdiIntoFrameTex(hasNewFrame, outCursorQvc1);
@@ -454,9 +477,9 @@ public:
         if (hr == DXGI_ERROR_ACCESS_LOST || hr == E_ACCESSDENIED) {
             syncThreadToInputDesktop(captureDesk_, captureDeskName_);
             releaseGdiDc();
-            bool dimsChanged = false;
-            if (!recreateDuplication(&dimsChanged)) {
-                if (dimsChanged)
+            bool shouldExit = false;
+            if (!recreateDuplication(&shouldExit)) {
+                if (shouldExit)
                     return false;
                 tempGdiFallback_ = true;
                 captureGdiIntoFrameTex(hasNewFrame, outCursorQvc1);

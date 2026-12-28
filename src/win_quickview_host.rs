@@ -833,6 +833,10 @@ mod console_spawn {
         }
     }
 
+    pub fn active_console_session_id() -> u32 {
+        unsafe { WTSGetActiveConsoleSessionId() }
+    }
+
     pub fn lock_console_workstation() -> bool {
         if !is_running_in_session_zero() {
             return unsafe { LockWorkStation() != 0 };
@@ -987,6 +991,11 @@ pub async fn handle_session(
         }
     }
 
+    let spawned_console_sid = if in_session_zero {
+        Some(console_spawn::active_console_session_id())
+    } else {
+        None
+    };
     let mut line = String::new();
     let mut child: console_spawn::HostChild;
     if in_session_zero {
@@ -1138,10 +1147,20 @@ pub async fn handle_session(
         tx_mb,
         avg_kbps as f64 / 1000.0
     ));
+    let console_session_switched = spawned_console_sid.is_some_and(|sid| {
+        let cur = console_spawn::active_console_session_id();
+        sid != 0xFFFF_FFFF && cur != 0xFFFF_FFFF && cur != sid
+    });
     if ACTIVE_QV_SESSIONS.load(Ordering::SeqCst) == 0
         && crate::config::load_config().host.quickview_lock_on_disconnect
     {
-        if console_spawn::lock_console_workstation() {
+        if console_session_switched {
+            span.mark("win_skip_lock_session_switched");
+            (callbacks.on_log)(
+                "检测到控制台会话切换（锁屏解锁恢复用户会话），跳过断开自动锁屏以便客户端重连"
+                    .to_string(),
+            );
+        } else if console_spawn::lock_console_workstation() {
             span.mark("win_lock_on_disconnect");
             (callbacks.on_log)("QuickView 已断开，已自动锁定本机屏幕".to_string());
         }
