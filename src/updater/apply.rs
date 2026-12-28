@@ -72,6 +72,10 @@ $backedUp = $false
 $stage = '等待程序退出'
 
 function Start-QuickDesk {
+    if ($env:QD_UPDATE_ELEVATED -eq '1' -and [string]::IsNullOrWhiteSpace($env:QD_UPDATE_ARGS)) {
+        [void][Diagnostics.Process]::Start('explorer.exe', "`"$cur`"")
+        return
+    }
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $cur
     $info.WorkingDirectory = [IO.Path]::GetDirectoryName($cur)
@@ -133,7 +137,7 @@ try {
         $running = Get-Process -Name $name -ErrorAction SilentlyContinue |
             Where-Object {
                 $p = try { $_.Path } catch { $null }
-                $p -ieq $cur
+                $_.SessionId -ne 0 -and $p -ieq $cur
             }
         foreach ($process in $running) {
             if ($process.HasExited) { continue }
@@ -192,6 +196,14 @@ try {
     $stage = '启动新版本'
     Start-QuickDesk
     $restarted = Request-AgentRestart
+    if (!$restarted -and $env:QD_UPDATE_RESTART_AGENT -eq '1') {
+        try {
+            $t = Get-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue
+            if ($t -and $t.State -ne 'Running') {
+                Start-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue
+            }
+        } catch {}
+    }
     if ($restarted) {
         Start-Sleep -Milliseconds 1500
     }
@@ -262,6 +274,66 @@ pub(crate) fn spawn_apply_update(
         return Err(err.into());
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn ps_single_quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+#[cfg(windows)]
+pub(crate) fn spawn_apply_update_elevated(
+    current: &Path,
+    new: &Path,
+    bootstrap_args: Option<&[String]>,
+) -> Result<()> {
+    let script = std::env::temp_dir().join(format!(
+        "quickdesk_elevated_update_{}.ps1",
+        uuid::Uuid::new_v4()
+    ));
+    let restart_args: Vec<_> = std::env::args()
+        .filter(|a| matches!(a.as_str(), "--portable" | "--no-redirect"))
+        .collect();
+    let should_restart_agent = crate::install::canonical_exe_path()
+        .is_some_and(|p| crate::install::paths_equal_ignore_case(current, &p));
+    let bak = current.with_file_name("quickdesk.exe.bak");
+    let log = update_error_path();
+    let args_line = windows_argument_line(bootstrap_args.unwrap_or(&restart_args));
+
+    let preamble = format!(
+        "$env:QD_UPDATE_PID = {}\n$env:QD_UPDATE_NEW = {}\n$env:QD_UPDATE_CUR = {}\n$env:QD_UPDATE_BAK = {}\n$env:QD_UPDATE_LOG = {}\n$env:QD_UPDATE_SCRIPT = {}\n$env:QD_UPDATE_BOOTSTRAP = {}\n$env:QD_UPDATE_RESTART_AGENT = {}\n$env:QD_UPDATE_ARGS = {}\n$env:QD_UPDATE_ELEVATED = '1'\n",
+        ps_single_quoted(&std::process::id().to_string()),
+        ps_single_quoted(&new.to_string_lossy()),
+        ps_single_quoted(&current.to_string_lossy()),
+        ps_single_quoted(&bak.to_string_lossy()),
+        ps_single_quoted(&log.to_string_lossy()),
+        ps_single_quoted(&script.to_string_lossy()),
+        ps_single_quoted(if bootstrap_args.is_some() { "1" } else { "0" }),
+        ps_single_quoted(if should_restart_agent { "1" } else { "0" }),
+        ps_single_quoted(&args_line),
+    );
+    let full_script = format!("{preamble}{}", build_apply_update_script());
+    crate::install::write_utf8_bom_file(&script, &full_script)?;
+
+    let status = std::process::Command::new("powershell.exe")
+        .env("QD_ELEVATED_SCRIPT", &script)
+        .args([
+            "-NoProfile",
+            "-Command",
+            r#"Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $env:QD_ELEVATED_SCRIPT + '"')"#,
+        ])
+        .status();
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(_) => {
+            let _ = std::fs::remove_file(&script);
+            anyhow::bail!("管理员授权被取消或启动更新失败");
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&script);
+            Err(e.into())
+        }
+    }
 }
 
 #[cfg(test)]

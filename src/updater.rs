@@ -6,7 +6,10 @@ use std::path::Path;
 #[cfg(windows)]
 mod apply;
 #[cfg(windows)]
-pub(crate) use apply::{cleanup_update_backup,consume_last_update_error,spawn_apply_update,update_error_path};
+pub(crate) use apply::{
+    cleanup_update_backup, consume_last_update_error, spawn_apply_update,
+    spawn_apply_update_elevated, update_error_path,
+};
 #[cfg(windows)]
 mod archive;
 #[cfg(windows)]

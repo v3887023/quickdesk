@@ -331,6 +331,21 @@ class VirtualDisplayGuard {
         UINT w1 = (reqW >= 640 && reqW <= 7680) ? reqW : 1920;
         UINT h1 = (reqH >= 480 && reqH <= 4320) ? reqH : 1080;
 
+        DISPLAYCONFIG_PATH_INFO p = vddPath;
+        p.flags = DISPLAYCONFIG_PATH_ACTIVE;
+        p.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        p.sourceInfo.statusFlags = 0;
+        p.targetInfo.statusFlags = 0;
+
+        LONG rc1 = SetDisplayConfig(1, &p, 0, nullptr,
+                                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+        if (rc1 == ERROR_SUCCESS) {
+            fprintf(stderr, "VirtualDisplayGuard CCD switched (USE_SUPPLIED no-mode)\n");
+            return true;
+        }
+        fprintf(stderr, "VirtualDisplayGuard CCD attempt1 (no-mode) rc=%ld\n", rc1);
+
         auto tryExplicitMode = [&](UINT w, UINT h) -> LONG {
             DISPLAYCONFIG_MODE_INFO mode{};
             mode.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
@@ -341,52 +356,38 @@ class VirtualDisplayGuard {
             mode.sourceMode.pixelFormat = DISPLAYCONFIG_PIXELFORMAT_32BPP;
             mode.sourceMode.position = {0, 0};
 
-            DISPLAYCONFIG_PATH_INFO p = vddPath;
-            p.flags = DISPLAYCONFIG_PATH_ACTIVE;
-            p.sourceInfo.modeInfoIdx = 0;
-            p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-            p.sourceInfo.statusFlags = 0;
-            p.targetInfo.statusFlags = 0;
-            return SetDisplayConfig(1, &p, 1, &mode,
+            DISPLAYCONFIG_PATH_INFO mp = vddPath;
+            mp.flags = DISPLAYCONFIG_PATH_ACTIVE;
+            mp.sourceInfo.modeInfoIdx = 0;
+            mp.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            mp.sourceInfo.statusFlags = 0;
+            mp.targetInfo.statusFlags = 0;
+            return SetDisplayConfig(1, &mp, 1, &mode,
                                     SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG |
                                         SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE);
         };
 
-        LONG rc1 = tryExplicitMode(w1, h1);
-        if (rc1 == ERROR_SUCCESS) {
+        LONG rc2 = tryExplicitMode(w1, h1);
+        if (rc2 == ERROR_SUCCESS) {
             fprintf(stderr, "VirtualDisplayGuard CCD switched (explicit %ux%u)\n", w1, h1);
             return true;
         }
-        fprintf(stderr, "VirtualDisplayGuard CCD attempt1 (%ux%u) rc=%ld\n", w1, h1, rc1);
+        fprintf(stderr, "VirtualDisplayGuard CCD attempt2 (%ux%u) rc=%ld\n", w1, h1, rc2);
 
         if (w1 != 1920 || h1 != 1080) {
-            LONG rc2 = tryExplicitMode(1920, 1080);
-            if (rc2 == ERROR_SUCCESS) {
+            LONG rc3 = tryExplicitMode(1920, 1080);
+            if (rc3 == ERROR_SUCCESS) {
                 fprintf(stderr, "VirtualDisplayGuard CCD switched (explicit 1920x1080)\n");
                 return true;
             }
-            fprintf(stderr, "VirtualDisplayGuard CCD attempt2 (1920x1080) rc=%ld\n", rc2);
+            fprintf(stderr, "VirtualDisplayGuard CCD attempt3 (1920x1080) rc=%ld\n", rc3);
         }
-
-        DISPLAYCONFIG_PATH_INFO p = vddPath;
-        p.flags = DISPLAYCONFIG_PATH_ACTIVE;
-        p.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-        p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-        p.sourceInfo.statusFlags = 0;
-        p.targetInfo.statusFlags = 0;
-        LONG rc3 = SetDisplayConfig(1, &p, 0, nullptr,
-                                    SDC_APPLY | SDC_TOPOLOGY_SUPPLIED |
-                                        SDC_ALLOW_PATH_ORDER_CHANGES | SDC_VIRTUAL_MODE_AWARE);
-        if (rc3 == ERROR_SUCCESS) {
-            fprintf(stderr, "VirtualDisplayGuard CCD switched (SDC_TOPOLOGY_SUPPLIED)\n");
-            return true;
-        }
-        fprintf(stderr, "VirtualDisplayGuard CCD attempt3 rc=%ld\n", rc3);
 
         LONG rc4 = SetDisplayConfig(1, &p, 0, nullptr,
-                                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+                                    SDC_APPLY | SDC_TOPOLOGY_SUPPLIED |
+                                        SDC_ALLOW_PATH_ORDER_CHANGES | SDC_VIRTUAL_MODE_AWARE);
         if (rc4 == ERROR_SUCCESS) {
-            fprintf(stderr, "VirtualDisplayGuard CCD switched (USE_SUPPLIED no-mode)\n");
+            fprintf(stderr, "VirtualDisplayGuard CCD switched (SDC_TOPOLOGY_SUPPLIED)\n");
             return true;
         }
         fprintf(stderr, "VirtualDisplayGuard CCD attempt4 rc=%ld\n", rc4);

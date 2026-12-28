@@ -1,6 +1,7 @@
 //! 调度下载批次、备用通道和已校验程序的替换。
 use super::{
     build_download_candidates, extract_exe_from_zip, spawn_apply_update,
+    spawn_apply_update_elevated,
     transfer::{race_for_fastest_stream, stream_from_raced},
     DownloadCandidate, UpdateProgress,
 };
@@ -22,10 +23,29 @@ pub fn download_and_prepare_update(
     let exe_dir = current_exe
         .parent()
         .ok_or_else(|| anyhow!("无法定位程序目录"))?;
-    let new_path = exe_dir.join("quickdesk.exe.new");
+    let probe = exe_dir.join(format!(".qd_write_probe_{}", std::process::id()));
+    let need_elevation = match std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            false
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => true,
+        Err(_) => false,
+    };
+    let stage_dir = if need_elevation {
+        std::env::temp_dir()
+    } else {
+        exe_dir.to_path_buf()
+    };
+    let new_path = stage_dir.join("quickdesk.exe.new");
     let is_zip = download_url.to_ascii_lowercase().ends_with(".zip");
     let download_path = if is_zip {
-        exe_dir.join("quickdesk.update.zip")
+        stage_dir.join("quickdesk.update.zip")
     } else {
         new_path.clone()
     };
@@ -129,9 +149,13 @@ pub fn download_and_prepare_update(
         stage: "校验通过，正在准备替换并重启...".to_string(),
     });
 
-    if crate::install::is_installed_mode(&current_exe) {
+    if !need_elevation && crate::install::is_installed_mode(&current_exe) {
         let _ = crate::install::ensure_start_menu_shortcut(&current_exe, true);
     }
-    spawn_apply_update(&current_exe, &new_path, None)?;
+    if need_elevation {
+        spawn_apply_update_elevated(&current_exe, &new_path, None)?;
+    } else {
+        spawn_apply_update(&current_exe, &new_path, None)?;
+    }
     Ok(new_path)
 }

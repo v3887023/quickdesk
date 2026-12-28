@@ -242,18 +242,30 @@ fn bootstrap(current: &Path, canonical: &Path, args: &[String]) -> anyhow::Resul
         || current_ver > read_pe_file_version(canonical).unwrap_or_default();
     let args = forwarded_args(args);
     let mut staged = None;
+    let mut staged_elevated = None;
     if upgrade {
         if let Err(err) = fs::copy(current, canonical) {
-            if !canonical.is_file() {
+            if !canonical.is_file() && err.kind() != io::ErrorKind::PermissionDenied {
                 return Err(err).context("复制 QuickDesk 失败");
             }
             let new = dir.join("quickdesk.exe.new");
-            fs::copy(current, &new).context("暂存 QuickDesk 更新失败")?;
-            staged = Some(new);
+            match fs::copy(current, &new) {
+                Ok(_) => staged = Some(new),
+                Err(stage_err) if stage_err.kind() == io::ErrorKind::PermissionDenied => {
+                    let temp_new =
+                        env::temp_dir().join(format!("quickdesk_staged_{}.exe", uuid::Uuid::new_v4()));
+                    fs::copy(current, &temp_new).context("暂存 QuickDesk 更新失败")?;
+                    staged_elevated = Some(temp_new);
+                }
+                Err(stage_err) => return Err(stage_err).context("暂存 QuickDesk 更新失败"),
+            }
         }
         crate::platform::sync_user_autostart_to(canonical);
     }
     let _ = ensure_start_menu_shortcut(canonical, upgrade);
+    if let Some(new) = staged_elevated {
+        return crate::updater::spawn_apply_update_elevated(canonical, &new, Some(&args));
+    }
     if let Some(new) = staged {
         return crate::updater::spawn_apply_update(canonical, &new, Some(&args));
     }
