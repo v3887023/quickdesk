@@ -118,6 +118,13 @@ fn create_decoder() -> (Option<Box<dyn H264Decoder>>, Option<DecoderFactory>) {
 }
 
 #[cfg(target_os = "android")]
+pub(crate) fn create_android_h264_decoder() -> anyhow::Result<Box<dyn H264Decoder>> {
+    android_codec::AndroidMediaCodecH264Decoder::new()
+        .map(|d| Box::new(d) as Box<dyn H264Decoder>)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+#[cfg(target_os = "android")]
 pub(crate) fn last_decode_ms() -> u32 {
     android_codec::last_decode_ms()
 }

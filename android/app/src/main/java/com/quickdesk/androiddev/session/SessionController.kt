@@ -29,7 +29,9 @@ internal class SessionController(
         val user: String,
         val secret: String,
         val pin: String,
-        val relay: String
+        val relay: String,
+        val protocol: String = DeviceEntry.PROTO_RDP,
+        val bitrateKbps: Int = 0
     )
 
     private val ui = Handler(Looper.getMainLooper())
@@ -102,7 +104,12 @@ internal class SessionController(
         val (w, h, scale) = desktop.beginSessionSpec()
         val prevRx = RdpBridge.rxBytes()
         val prevTx = RdpBridge.txBytes()
-        if (RdpBridge.start(params.host, params.port, params.user, params.secret, params.pin, params.relay, w, h, scale)) {
+        val started = if (params.protocol == DeviceEntry.PROTO_QUICKVIEW) {
+            RdpBridge.startQuickView(params.relay, w, h, scale, params.bitrateKbps)
+        } else {
+            RdpBridge.start(params.host, params.port, params.user, params.secret, params.pin, params.relay, w, h, scale)
+        }
+        if (started) {
             carriedRxBytes += prevRx
             carriedTxBytes += prevTx
             val prefs = DisplayPreferences.load(context)
@@ -133,7 +140,7 @@ internal class SessionController(
         RdpBridge.setPresentFps(prefs.targetFps)
         RdpBridge.setAudioMuted(prefs.audioMuted)
         RdpBridge.setOutputSuppressed(appInBackground)
-        activeParams = ActiveParams(host, port, user, secret, pin, relay)
+        activeParams = ActiveParams(host, port, user, secret, pin, relay, DeviceEntry.PROTO_RDP, 0)
         activeDeviceId = deviceId
         retryIndex = 0
         reconnecting = false
@@ -147,6 +154,34 @@ internal class SessionController(
         hud.showSessionHud(true)
         hud.updateStatus("正在连接…")
         desktop.updateConnectingText("正在连接…")
+        return true
+    }
+
+    fun startQuickView(
+        relay: String,
+        deviceId: String? = null,
+        bitrateKbps: Int = 0
+    ): Boolean {
+        val (w, h, scale) = desktop.beginSessionSpec()
+        if (!RdpBridge.startQuickView(relay, w, h, scale, bitrateKbps)) return false
+        val prefs = DisplayPreferences.load(context)
+        RdpBridge.setPresentFps(prefs.targetFps)
+        RdpBridge.setAudioMuted(prefs.audioMuted)
+        RdpBridge.setOutputSuppressed(appInBackground)
+        activeParams = ActiveParams("127.0.0.1", 0, "", "", "", relay, DeviceEntry.PROTO_QUICKVIEW, bitrateKbps)
+        activeDeviceId = deviceId
+        retryIndex = 0
+        reconnecting = false
+        lastLocalClipboardSent = null
+        lastRemoteClipboardPulled = null
+        carriedRxBytes = 0L
+        carriedTxBytes = 0L
+        inSession = true
+        desktop.sessionActive = true
+        desktop.visibility = View.VISIBLE
+        hud.showSessionHud(true)
+        hud.updateStatus("正在连接 QuickView…")
+        desktop.updateConnectingText("正在连接 QuickView…")
         return true
     }
 

@@ -21,6 +21,9 @@
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "android/quickview_proto.rs"]
+mod quickview_proto_tests;
 #[cfg(not(target_os = "android"))]
 pub mod app;
 pub mod audio;

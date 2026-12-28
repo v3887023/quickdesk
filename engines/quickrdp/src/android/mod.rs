@@ -1,12 +1,14 @@
 //! Android JNI 桥接入口：导出 `RdpBridge` 原生方法并管理会话生命周期。
 
 mod clipboard;
+mod quickview_proto;
+mod quickview_runner;
 mod runner;
 mod surface;
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering},
     mpsc,
 };
 
@@ -48,6 +50,8 @@ pub(super) struct Connection {
     pub pointer_gen: AtomicU32,
     pub pointer_data: Mutex<Vec<u8>>,
     pub(super) clipboard: AndroidClipboard,
+    pub qv_bitrate_kbps: AtomicI32,
+    pub qv_sas_pending: AtomicBool,
     pub status: Mutex<String>,
 }
 
@@ -191,6 +195,8 @@ extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_start(
             pointer_gen: AtomicU32::new(0),
             pointer_data: Mutex::new(vec![0]),
             clipboard,
+            qv_bitrate_kbps: AtomicI32::new(-1),
+            qv_sas_pending: AtomicBool::new(false),
             status: Mutex::new("正在连接…".into()),
         });
         let worker = Arc::clone(&state);
@@ -222,6 +228,96 @@ extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_start(
         Some(())
     })();
     u8::from(result.is_some())
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_startQuickView(
+    mut env: JNIEnv,
+    _: JClass,
+    tunnel: JString,
+    width: jint,
+    height: jint,
+    scale: jint,
+    bitrate_kbps: jint,
+) -> jboolean {
+    let result = (|| {
+        let relay_text: String = env.get_string(&tunnel).ok()?.into();
+        if relay_text.trim().is_empty() {
+            return None;
+        }
+        let relay: quickdesk_relay_core::ControllerProfile =
+            serde_json::from_str(&relay_text).ok()?;
+        let spec = sanitize_screen_spec(width, height, scale);
+        let wake = Arc::new(WakeFd::new().ok()?);
+        let (sender, receiver) = mpsc::sync_channel(128);
+        let (clip_tx, _clip_rx) = mpsc::channel();
+        let clipboard = AndroidClipboard::new(clip_tx, Arc::clone(&wake));
+        let state = Arc::new(Connection {
+            input: sender,
+            wake,
+            cancelled: AtomicBool::new(false),
+            release: AtomicBool::new(false),
+            surface_dirty: AtomicBool::new(false),
+            has_first_frame: AtomicBool::new(false),
+            audio_muted: AtomicBool::new(false),
+            output_suppressed: AtomicBool::new(false),
+            present_interval_ms: AtomicU32::new(8),
+            live_fps: AtomicU32::new(0),
+            rx_bytes: AtomicU64::new(0),
+            tx_bytes: AtomicU64::new(0),
+            live_bps: AtomicU64::new(0),
+            desired_spec: Mutex::new(Some(spec)),
+            desktop_size: AtomicU32::new(pack_size((spec.width, spec.height))),
+            pointer_gen: AtomicU32::new(0),
+            pointer_data: Mutex::new(vec![0]),
+            clipboard,
+            qv_bitrate_kbps: AtomicI32::new(-1),
+            qv_sas_pending: AtomicBool::new(false),
+            status: Mutex::new("正在连接 QuickView…".into()),
+        });
+        let worker = Arc::clone(&state);
+        std::thread::Builder::new()
+            .name("quickdesk-qv".into())
+            .spawn(move || {
+                *worker.status.lock().expect("Android status lock") =
+                    match quickview_runner::run_quickview(relay, bitrate_kbps, &worker, receiver) {
+                        RunExit::Disconnected => "已断开".into(),
+                        RunExit::Terminated(reason) => format!("会话已结束：{reason}"),
+                        RunExit::Failed(error) => format!("连接结束：{error:#}"),
+                    };
+            })
+            .ok()?;
+        let prior = CURRENT
+            .lock()
+            .expect("Android connection lock")
+            .replace(state);
+        if let Some(prior) = prior {
+            prior.cancelled.store(true, Ordering::Relaxed);
+            prior.wake.signal();
+        }
+        Some(())
+    })();
+    u8::from(result.is_some())
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_setQuickViewBitrate(
+    _: JNIEnv,
+    _: JClass,
+    kbps: jint,
+) {
+    if let Some(connection) = current() {
+        connection.qv_bitrate_kbps.store(kbps, Ordering::Relaxed);
+        connection.wake.signal();
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_sendSas(_: JNIEnv, _: JClass) {
+    if let Some(connection) = current() {
+        connection.qv_sas_pending.store(true, Ordering::Relaxed);
+        connection.wake.signal();
+    }
 }
 
 #[unsafe(no_mangle)]

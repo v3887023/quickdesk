@@ -64,8 +64,10 @@ impl NativeSurface {
     }
 
     pub fn present(&mut self, image: &DecodedImage) -> bool {
-        let w = image.width();
-        let h = image.height();
+        self.present_rgba(image.width(), image.height(), image.data())
+    }
+
+    pub fn present_rgba(&mut self, w: u16, h: u16, src: &[u8]) -> bool {
         if w == 0 || h == 0 {
             return false;
         }
@@ -99,7 +101,6 @@ impl NativeSurface {
             return false;
         }
         if !buf.bits.is_null() && buf.width > 0 && buf.height > 0 && buf.stride > 0 {
-            let src = image.data();
             let src_stride = usize::from(w) * 4;
             let dst_stride = (buf.stride as usize) * 4;
             let copy_w = usize::from(w).min(buf.width as usize);

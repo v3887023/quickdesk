@@ -30,7 +30,9 @@ internal class SessionHudController(
     onPullClipboard: () -> Unit,
     onDisplayPrefsChanged: (DisplayPreferences) -> Unit,
     onResetDeviceDisplayPrefs: () -> Unit,
-    onCancelReconnect: () -> Unit
+    onCancelReconnect: () -> Unit,
+    onSetQuickViewBitrate: (kbps: Int) -> Unit,
+    onSendSas: () -> Unit
 ) {
     private val metrics = UiMetrics(context)
     private val overlayRoot = FrameLayout(context).apply {
@@ -252,7 +254,9 @@ internal class SessionHudController(
             onPullClipboard = onPullClipboard,
             onDisplayPrefsChanged = onDisplayPrefsChanged,
             onResetDeviceDisplayPrefs = onResetDeviceDisplayPrefs,
-            onShortcut = { first, second -> RdpBridge.shortcut(first, second) }
+            onShortcut = { first, second -> RdpBridge.shortcut(first, second) },
+            onSetQuickViewBitrate = onSetQuickViewBitrate,
+            onSendSas = onSendSas
         ).apply { visibility = View.GONE }
 
         overlayRoot.addView(
@@ -301,6 +305,10 @@ internal class SessionHudController(
 
     fun updateActualResolution(w: Int, h: Int) {
         rightDrawer.updateActualResolution(w, h)
+    }
+
+    fun setQuickViewMode(enabled: Boolean, isMac: Boolean) {
+        rightDrawer.setQuickViewMode(enabled, isMac)
     }
 
     fun showReconnectBanner(message: String?) {

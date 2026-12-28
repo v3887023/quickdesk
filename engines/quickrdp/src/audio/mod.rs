@@ -100,6 +100,21 @@ impl AudioPlayback {
         self.with_backend(|backend| backend.set_muted(muted));
     }
 
+    #[cfg(target_os = "android")]
+    pub fn push_pcm_i16(&self, sample_rate: u32, channels: u16, data: &[u8]) {
+        let block_align = channels * 2;
+        let fmt = AudioFormat {
+            format: ironrdp::rdpsnd::pdu::WaveFormat::PCM,
+            n_channels: channels,
+            n_samples_per_sec: sample_rate,
+            n_avg_bytes_per_sec: sample_rate * u32::from(block_align),
+            n_block_align: block_align,
+            bits_per_sample: 16,
+            data: None,
+        };
+        self.with_backend(|backend| backend.wave(&fmt, data));
+    }
+
     #[cfg(windows)]
     fn with_backend<T>(&self, f: impl FnOnce(&mut RdpsndBackend) -> T) -> T {
         f(&mut self.backend.lock().unwrap_or_else(PoisonError::into_inner))

@@ -31,8 +31,12 @@ internal data class DeviceEntry(
     val lastConnectedAt: Long = 0L,
     val customResolution: String = "",
     val customDpiScale: Int = -1,
-    val customOrientation: String = ""
+    val customOrientation: String = "",
+    val protocol: String = PROTO_RDP,
+    val os: String = OS_WINDOWS
 ) {
+    fun isQuickView(): Boolean = protocol == PROTO_QUICKVIEW
+
     fun hasCustomDisplayPrefs(): Boolean =
         customResolution.isNotBlank() || customDpiScale >= 0 || customOrientation.isNotBlank()
 
@@ -42,11 +46,17 @@ internal data class DeviceEntry(
         orientationMode = customOrientation.ifBlank { defaults.orientationMode }
     )
 
-    fun subtitle(): String = if (mode == MODE_RELAY) {
-        val tail = peerSummary.ifEmpty { "中继" }
-        "$username · $tail"
-    } else {
-        "$username · $host:$port"
+    fun subtitle(): String = when {
+        isQuickView() -> {
+            val osLabel = if (os == OS_MACOS) "Mac" else "Windows"
+            val tail = peerSummary.ifEmpty { "中继" }
+            "QuickView · $osLabel · $tail"
+        }
+        mode == MODE_RELAY -> {
+            val tail = peerSummary.ifEmpty { "中继" }
+            "$username · $tail"
+        }
+        else -> "$username · $host:$port"
     }
 
     fun endpointKey(): String = if (mode == MODE_RELAY) {
@@ -70,11 +80,17 @@ internal data class DeviceEntry(
         put("customResolution", customResolution)
         put("customDpiScale", customDpiScale)
         put("customOrientation", customOrientation)
+        put("protocol", protocol)
+        put("os", os)
     }
 
     companion object {
         const val MODE_RELAY = "relay"
         const val MODE_DIRECT = "direct"
+        const val PROTO_RDP = "rdp"
+        const val PROTO_QUICKVIEW = "quickview"
+        const val OS_WINDOWS = "windows"
+        const val OS_MACOS = "macos"
 
         fun fromJson(obj: JSONObject): DeviceEntry = DeviceEntry(
             id = obj.getString("id"),
@@ -82,15 +98,17 @@ internal data class DeviceEntry(
             mode = obj.getString("mode"),
             host = obj.optString("host", "127.0.0.1"),
             port = obj.optInt("port", 3389),
-            username = obj.getString("username"),
+            username = obj.optString("username", ""),
             password = obj.optString("password", ""),
-            fingerprint = obj.getString("fingerprint"),
+            fingerprint = obj.optString("fingerprint", ""),
             relayJson = obj.optString("relayJson", ""),
             peerSummary = obj.optString("peerSummary", ""),
             lastConnectedAt = obj.optLong("lastConnectedAt", 0L),
             customResolution = obj.optString("customResolution", ""),
             customDpiScale = obj.optInt("customDpiScale", -1),
-            customOrientation = obj.optString("customOrientation", "")
+            customOrientation = obj.optString("customOrientation", ""),
+            protocol = obj.optString("protocol", PROTO_RDP),
+            os = obj.optString("os", OS_WINDOWS)
         )
     }
 }
@@ -212,7 +230,9 @@ internal object DeviceStore {
                 lastConnectedAt = maxOf(old.lastConnectedAt, entry.lastConnectedAt),
                 customResolution = entry.customResolution.ifBlank { old.customResolution },
                 customDpiScale = if (entry.customDpiScale >= 0) entry.customDpiScale else old.customDpiScale,
-                customOrientation = entry.customOrientation.ifBlank { old.customOrientation }
+                customOrientation = entry.customOrientation.ifBlank { old.customOrientation },
+                protocol = entry.protocol,
+                os = entry.os
             )
         } else {
             current.add(0, entry)
@@ -314,9 +334,29 @@ internal object DeviceStore {
         val cleanName = name.trim()
         val cleanUser = username.trim()
         require(cleanName.isNotEmpty()) { "设备名称不能为空" }
-        require(cleanUser.isNotEmpty()) { "Windows 用户名不能为空" }
         val updated = loadAll(context).map {
-            if (it.id == id) it.copy(name = cleanName, username = cleanUser, password = password) else it
+            if (it.id == id) {
+                require(it.isQuickView() || cleanUser.isNotEmpty()) { "Windows 用户名不能为空" }
+                it.copy(name = cleanName, username = cleanUser, password = password)
+            } else {
+                it
+            }
+        }
+        saveAll(context, updated)
+        return updated
+    }
+
+    fun updateProtocol(
+        context: Context,
+        id: String,
+        protocol: String
+    ): List<DeviceEntry> {
+        val updated = loadAll(context).map {
+            if (it.id == id && it.os != DeviceEntry.OS_MACOS) {
+                it.copy(protocol = protocol)
+            } else {
+                it
+            }
         }
         saveAll(context, updated)
         return updated
@@ -335,10 +375,14 @@ internal object DeviceStore {
         peerKey: String,
         settings: RelaySettings,
         username: String,
-        password: String
+        password: String,
+        platform: String = DeviceEntry.OS_WINDOWS,
+        protocol: String = DeviceEntry.PROTO_QUICKVIEW
     ): DeviceEntry {
         val cleanPeerId = peerId.trim()
         val cleanName = name.trim().ifEmpty { cleanPeerId }
+        val os = if (platform.lowercase().contains("mac")) DeviceEntry.OS_MACOS else DeviceEntry.OS_WINDOWS
+        val resolvedProto = if (os == DeviceEntry.OS_MACOS) DeviceEntry.PROTO_QUICKVIEW else protocol
         val relayJson = JSONObject().apply {
             put("server", JSONObject(settings.serverJson()))
             put("client_id", settings.clientId)
@@ -356,7 +400,9 @@ internal object DeviceStore {
             password = password,
             fingerprint = "",
             relayJson = relayJson,
-            peerSummary = cleanPeerId
+            peerSummary = cleanPeerId,
+            protocol = resolvedProto,
+            os = os
         )
     }
 

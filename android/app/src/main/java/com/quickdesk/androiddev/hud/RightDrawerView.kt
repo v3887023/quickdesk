@@ -32,7 +32,9 @@ internal class RightDrawerView(
     private val onPullClipboard: () -> Unit,
     private val onDisplayPrefsChanged: (DisplayPreferences) -> Unit,
     private val onResetDeviceDisplayPrefs: () -> Unit,
-    private val onShortcut: (first: Int, second: Int) -> Unit
+    private val onShortcut: (first: Int, second: Int) -> Unit,
+    private val onSetQuickViewBitrate: (kbps: Int) -> Unit,
+    private val onSendSas: () -> Unit
 ) : LinearLayout(context) {
 
     private val statusChip: TextView
@@ -41,6 +43,9 @@ internal class RightDrawerView(
     private val pointerSegBtn: TextView
     private val vmouseSwitchBtn: TextView
     private val autoClipBtn: TextView
+    private val quickViewCard: LinearLayout
+    private val qvBitrateButtons = mutableListOf<Pair<Int, TextView>>()
+    private val sasBtn: TextView
     private val displaySummaryText: TextView
     private val cardPanel: LinearLayout
     private val displayPanel: DisplaySettingsPanel
@@ -212,6 +217,43 @@ internal class RightDrawerView(
         autoClipRow.addView(autoClipBtn, LayoutParams(-2, -2))
         clipCard.addView(autoClipRow, LayoutParams(-1, -2))
         cardPanel.addView(clipCard, LayoutParams(-1, -2).apply { topMargin = metrics.dp(10f) })
+
+        // QuickView live bitrate + Ctrl+Alt+Del card
+        quickViewCard = LinearLayout(context).apply {
+            orientation = VERTICAL
+            background = metrics.roundedDrawable(0xFF222834.toInt(), 0x28FFFFFF, 12f)
+            setPadding(metrics.dp(10f), metrics.dp(8f), metrics.dp(10f), metrics.dp(8f))
+            visibility = View.GONE
+        }
+        quickViewCard.addView(TextView(context).apply {
+            text = "QuickView 画质与控制"
+            textSize = 13f
+            setTextColor(0xFFF1F5F9.toInt())
+            setPadding(0, 0, 0, metrics.dp(8f))
+        })
+        val brRow1 = LinearLayout(context).apply { orientation = HORIZONTAL }
+        val brRow2 = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            setPadding(0, metrics.dp(6f), 0, 0)
+        }
+        val presets = listOf(0 to "自动", 4000 to "省流4M", 8000 to "均衡8M", 14000 to "高清14M", 24000 to "原画24M")
+        presets.forEachIndexed { idx, (kbps, label) ->
+            val btn = metrics.makeChipButton(context, label, kbps == 0) {
+                setQuickViewBitrateSelected(kbps)
+                onSetQuickViewBitrate(kbps)
+            }
+            qvBitrateButtons.add(kbps to btn)
+            val targetRow = if (idx < 3) brRow1 else brRow2
+            targetRow.addView(btn.withStartMargin(if (targetRow.childCount > 0) metrics.dp(6f) else 0))
+        }
+        quickViewCard.addView(brRow1, LayoutParams(-1, -2))
+        quickViewCard.addView(brRow2, LayoutParams(-1, -2))
+        sasBtn = metrics.makeChipButton(context, "发送 Ctrl + Alt + Del", false) {
+            onSendSas()
+            onClose()
+        }
+        quickViewCard.addView(sasBtn, LayoutParams(-2, -2).apply { topMargin = metrics.dp(8f) })
+        cardPanel.addView(quickViewCard, LayoutParams(-1, -2).apply { topMargin = metrics.dp(10f) })
 
         // Secondary Display & Sound settings entry
         val displayCard = LinearLayout(context).apply {
@@ -414,6 +456,25 @@ internal class RightDrawerView(
     fun showMainPanel() {
         displayPanel.visibility = View.GONE
         cardPanel.visibility = View.VISIBLE
+    }
+
+    fun setQuickViewMode(enabled: Boolean, isMac: Boolean) {
+        quickViewCard.visibility = if (enabled) View.VISIBLE else View.GONE
+        sasBtn.visibility = if (enabled && !isMac) View.VISIBLE else View.GONE
+        if (enabled) {
+            setQuickViewBitrateSelected(0)
+        }
+    }
+
+    private fun setQuickViewBitrateSelected(selectedKbps: Int) {
+        qvBitrateButtons.forEach { (kbps, btn) ->
+            val active = kbps == selectedKbps
+            btn.background = metrics.darkRipple(
+                metrics.pillDrawable(if (active) 0xFF3B82F6.toInt() else 0x24FFFFFF, 0x33FFFFFF),
+                999f
+            )
+            btn.setTextColor(if (active) Color.WHITE else 0xFFE2E8F0.toInt())
+        }
     }
 
     fun setTouchModeSelected(touch: Boolean) {

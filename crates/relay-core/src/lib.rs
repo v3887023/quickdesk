@@ -95,11 +95,15 @@ mod win_quickview_host {
 
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use diagnostics::Span;
 use protocol::{
-    tunnel::{start_local_forwarder, ForwardEvent, PeerAuth},
+    tunnel::{
+        bridge_encrypted_tcp_with_stats, login_mac_stream, start_local_forwarder, BridgeTraffic,
+        ForwardEvent, PeerAuth,
+    },
 };
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::Ordering, Arc, Mutex};
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -284,6 +288,96 @@ impl RelaySession {
 }
 
 impl Drop for RelaySession {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+pub struct QuickViewSession {
+    runtime: Option<Runtime>,
+    cancel: CancellationToken,
+    pub port: u16,
+    pub mode: String,
+    traffic: Arc<BridgeTraffic>,
+}
+
+impl QuickViewSession {
+    pub fn open(
+        profile: ControllerProfile,
+        bitrate_kbps: i32,
+        req_display: Option<(u32, u32, Option<u32>)>,
+        status: impl Fn(String) + Send + Sync + 'static,
+    ) -> Result<Self> {
+        validate_server(&profile.server)?;
+        let auth = PeerAuth::TrustedKey {
+            client_sk: key(&profile.client_key)?,
+            client_name: "QuickDesk Android".into(),
+            expected_peer_pk: Some(key(&profile.peer_key)?),
+        };
+        let runtime = Runtime::new().context("启动 QuickView 线程")?;
+        let cancel = CancellationToken::new();
+        let traffic = Arc::new(BridgeTraffic::default());
+        let span = Span::new("android_quickview");
+
+        let (port, mode_label) = runtime.block_on(async {
+            let (peer_stream, mode_label) = login_mac_stream(
+                &span,
+                &profile.server,
+                &profile.client_id,
+                &profile.peer_id,
+                &auth,
+                bitrate_kbps,
+                req_display,
+                false,
+            )
+            .await?;
+            status(format!("已连接 · {mode_label}"));
+
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+            let port = listener.local_addr()?.port();
+            let cancel_c = cancel.clone();
+            let traffic_c = Arc::clone(&traffic);
+            tokio::spawn(async move {
+                let accept_res = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    listener.accept(),
+                )
+                .await;
+                if let Ok(Ok((local_tcp, _))) = accept_res {
+                    let _ = local_tcp.set_nodelay(true);
+                    let _ = bridge_encrypted_tcp_with_stats(
+                        peer_stream,
+                        local_tcp,
+                        cancel_c,
+                        Some(traffic_c),
+                    )
+                    .await;
+                }
+            });
+            Ok::<_, anyhow::Error>((port, mode_label))
+        })?;
+
+        Ok(Self {
+            runtime: Some(runtime),
+            cancel,
+            port,
+            mode: mode_label.to_string(),
+            traffic,
+        })
+    }
+
+    pub fn traffic_bytes(&self) -> (u64, u64) {
+        (
+            self.traffic.rx_bytes.load(Ordering::Relaxed),
+            self.traffic.tx_bytes.load(Ordering::Relaxed),
+        )
+    }
+}
+
+impl Drop for QuickViewSession {
     fn drop(&mut self) {
         self.cancel.cancel();
         if let Some(runtime) = self.runtime.take() {

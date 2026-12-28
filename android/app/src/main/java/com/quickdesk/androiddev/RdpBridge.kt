@@ -24,6 +24,21 @@ internal object RdpBridge {
     ): Boolean
 
     @JvmStatic
+    external fun startQuickView(
+        relayJson: String,
+        width: Int,
+        height: Int,
+        scale: Int,
+        bitrateKbps: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun setQuickViewBitrate(kbps: Int)
+
+    @JvmStatic
+    external fun sendSas()
+
+    @JvmStatic
     external fun resize(width: Int, height: Int, scale: Int)
 
     @JvmStatic

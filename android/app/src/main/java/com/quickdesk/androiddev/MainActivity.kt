@@ -130,7 +130,9 @@ class MainActivity : AppCompatActivity() {
                 desktop.applyDisplayPreferences(globalPrefs)
                 applyOrientationPreference(globalPrefs.orientationMode, inSession = session.inSession)
             },
-            onCancelReconnect = { session.cancelReconnect() }
+            onCancelReconnect = { session.cancelReconnect() },
+            onSetQuickViewBitrate = { kbps -> RdpBridge.setQuickViewBitrate(kbps) },
+            onSendSas = { RdpBridge.sendSas() }
         )
         desktop.onDesktopSizeChanged = { w, h -> hud.updateActualResolution(w, h) }
 
@@ -165,8 +167,14 @@ class MainActivity : AppCompatActivity() {
             initialTheme = currentTheme,
             onConnect = { entry -> connectWithChecks(entry) },
             onRefreshOnline = { refreshOnlineStates() },
-            onPairRelay = { tokenOrId, code, alias, user, pass ->
-                pairRelayDevice(tokenOrId, code, alias, user, pass)
+            onPairRelay = { tokenOrId, code, alias, user, pass, protocol ->
+                pairRelayDevice(tokenOrId, code, alias, user, pass, protocol)
+            },
+            onSwitchDeviceProtocol = { entry, nextProto ->
+                devices = DeviceStore.updateProtocol(this, entry.id, nextProto)
+                homeView.updateDevices(devices, onlineStates)
+                val label = if (nextProto == DeviceEntry.PROTO_QUICKVIEW) "QuickView" else "RDP 桌面"
+                homeView.setStatus("已将「${entry.name}」切换为 $label 模式")
             },
             onImportJson = { chooseTestProfile() },
             onClaimInviteToken = { raw -> claimInviteFromInput(raw) },
@@ -382,7 +390,8 @@ class MainActivity : AppCompatActivity() {
         code: String,
         alias: String,
         username: String,
-        password: String
+        password: String,
+        protocol: String
     ) {
         if (!relaySettings.isServerConfigured()) {
             homeView.setStatus("请先在「设置」中配置中继服务器与 Key", isError = true)
@@ -412,13 +421,16 @@ class MainActivity : AppCompatActivity() {
                 val resolvedName = alias.trim().ifEmpty {
                     resObj.optString("hostname", "").trim().ifEmpty { peerId }
                 }
+                val platform = resObj.optString("platform", "windows")
                 val entry = DeviceStore.createPairedRelayEntry(
                     name = resolvedName,
                     peerId = resObj.getString("peer_id"),
                     peerKey = resObj.getString("peer_key"),
                     settings = settingsSnap,
                     username = username,
-                    password = password
+                    password = password,
+                    platform = platform,
+                    protocol = protocol
                 )
                 val updated = DeviceStore.upsert(applicationContext, entry)
                 entry to updated
@@ -442,6 +454,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun connectWithChecks(entry: DeviceEntry) {
         if (claimingInvite || probingFingerprint) return
+        if (entry.isQuickView()) {
+            startDeviceSession(entry)
+            return
+        }
         if (entry.username.isBlank()) {
             HomeDialogs.showEditCredentialsDialog(this, metrics, currentTheme, entry) { name, user, pass ->
                 runCatching { DeviceStore.updateCredentials(this, entry.id, name, user, pass) }
@@ -561,8 +577,14 @@ class MainActivity : AppCompatActivity() {
         val effective = entry.resolveDisplayPrefs(globalPrefs)
         desktop.applyDisplayPreferences(effective)
         hud.syncDisplayPreferences(effective, entry.name, entry.hasCustomDisplayPrefs())
+        hud.setQuickViewMode(entry.isQuickView(), entry.os == DeviceEntry.OS_MACOS)
         applyOrientationPreference(effective.orientationMode, inSession = true)
-        if (!session.start(entry.host, entry.port, entry.username, entry.password, entry.fingerprint, entry.relayJson, entry.id)) {
+        val started = if (entry.isQuickView()) {
+            session.startQuickView(entry.relayJson, entry.id, 0)
+        } else {
+            session.start(entry.host, entry.port, entry.username, entry.password, entry.fingerprint, entry.relayJson, entry.id)
+        }
+        if (!started) {
             applyOrientationPreference(globalPrefs.orientationMode, inSession = false)
             hud.syncDisplayPreferences(globalPrefs, null, false)
             homeView.setStatus("启动连接失败，请检查设备参数", isError = true)

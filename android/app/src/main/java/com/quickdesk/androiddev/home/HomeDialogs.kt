@@ -353,6 +353,7 @@ internal object HomeDialogs {
         metrics: UiMetrics,
         theme: QdTheme,
         entry: DeviceEntry,
+        onToggleProtocol: (nextProtocol: String) -> Unit,
         onUpdateCredentials: (name: String, username: String, password: String) -> Unit,
         onClearFingerprint: () -> Unit,
         onDelete: () -> Unit
@@ -363,14 +364,27 @@ internal object HomeDialogs {
             theme = theme,
             title = entry.name,
             buildBody = { dialog, body ->
+                var hasRow = false
+                if (entry.mode == DeviceEntry.MODE_RELAY && entry.os != DeviceEntry.OS_MACOS) {
+                    val nextProto = if (entry.isQuickView()) DeviceEntry.PROTO_RDP else DeviceEntry.PROTO_QUICKVIEW
+                    val title = if (entry.isQuickView()) "切换为 RDP 桌面模式" else "切换为 QuickView 模式"
+                    val sub = if (entry.isQuickView()) "使用 Windows 原生 RDP 协议连接" else "60fps 低延迟硬解，支持直接解锁与免密码"
+                    body.addView(makeActionRow(context, metrics, theme, QdIcon.MONITOR, title, sub, false) {
+                        dialog.dismiss()
+                        onToggleProtocol(nextProto)
+                    })
+                    hasRow = true
+                }
                 body.addView(makeActionRow(context, metrics, theme, QdIcon.EDIT, "编辑账号与名称", "修改备注名或 Windows 登录凭据", false) {
                     dialog.dismiss()
                     showEditCredentialsDialog(context, metrics, theme, entry, onUpdateCredentials)
-                })
-                body.addView(makeActionRow(context, metrics, theme, QdIcon.SHIELD, "清除已信任证书指纹", "下次连接时重新核对远端指纹", false) {
-                    dialog.dismiss()
-                    onClearFingerprint()
-                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = metrics.dp(8f) })
+                }, LinearLayout.LayoutParams(-1, -2).apply { if (hasRow) topMargin = metrics.dp(8f) })
+                if (!entry.isQuickView()) {
+                    body.addView(makeActionRow(context, metrics, theme, QdIcon.SHIELD, "清除已信任证书指纹", "下次连接时重新核对远端指纹", false) {
+                        dialog.dismiss()
+                        onClearFingerprint()
+                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = metrics.dp(8f) })
+                }
                 body.addView(makeActionRow(context, metrics, theme, QdIcon.TRASH, "删除设备", "从本地设备列表中移除", true) {
                     dialog.dismiss()
                     showDeleteConfirmDialog(context, metrics, theme, entry.name, onDelete)

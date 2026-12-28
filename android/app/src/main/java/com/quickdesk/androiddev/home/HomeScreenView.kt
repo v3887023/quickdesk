@@ -40,8 +40,10 @@ internal class HomeScreenView(
         code: String,
         alias: String,
         username: String,
-        password: String
+        password: String,
+        protocol: String
     ) -> Unit,
+    private val onSwitchDeviceProtocol: (DeviceEntry, String) -> Unit,
     private val onImportJson: () -> Unit,
     private val onClaimInviteToken: (rawInput: String) -> Unit,
     private val onAddDirectDevice: (entry: DeviceEntry, connectNow: Boolean) -> Unit,
@@ -60,6 +62,7 @@ internal class HomeScreenView(
     private var onlineMap: Map<String, Boolean> = emptyMap()
     private var relaySettings: RelaySettings = RelaySettings()
     private var displayPrefs: DisplayPreferences = DisplayPreferences.load(context)
+    private var pairProtocol: String = DeviceEntry.PROTO_QUICKVIEW
     private var lastStatusMessage: String? = null
     private var lastStatusIsError: Boolean = false
 
@@ -364,6 +367,8 @@ internal class HomeScreenView(
         applySegStyle("fps_60", prefs.targetFps == 60)
         applySegStyle("sound_on", !prefs.audioMuted)
         applySegStyle("sound_off", prefs.audioMuted)
+        applySegStyle("pair_proto_qv", pairProtocol == DeviceEntry.PROTO_QUICKVIEW)
+        applySegStyle("pair_proto_rdp", pairProtocol == DeviceEntry.PROTO_RDP)
     }
 
     // -------------------------------------------------------------------------
@@ -601,7 +606,7 @@ internal class HomeScreenView(
         }, FrameLayout.LayoutParams(metrics.dp(13f), metrics.dp(13f)).apply { gravity = Gravity.CENTER })
         subRow.addView(osTile, LayoutParams(metrics.dp(22f), metrics.dp(22f)))
 
-        val subText = if (entry.username.isBlank()) {
+        val subText = if (!entry.isQuickView() && entry.username.isBlank()) {
             "${entry.peerSummary} · 需补充账号"
         } else {
             entry.subtitle()
@@ -720,8 +725,19 @@ internal class HomeScreenView(
         formCard.addView(idRow, LayoutParams(-1, -2).apply { bottomMargin = metrics.dp(12f) })
 
         pairCodeEdit = makeFormInput(formCard, "6 位配对码（填了口令可留空）", "6 位数字配对码", InputType.TYPE_CLASS_NUMBER)
-        pairUserEdit = makeFormInput(formCard, "Windows 用户名（可选）", "如 admin", InputType.TYPE_CLASS_TEXT)
-        pairPassEdit = makeFormInput(formCard, "Windows 密码（可选）", "空密码或稍后连接时填写", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        formCard.addView(makePrefLabel("连接方式"))
+        formCard.addView(makeSegmentedControl(
+            listOf(
+                "pair_proto_qv" to "QuickView（推荐）",
+                "pair_proto_rdp" to "RDP 桌面"
+            )
+        ) { key ->
+            pairProtocol = if (key == "pair_proto_rdp") DeviceEntry.PROTO_RDP else DeviceEntry.PROTO_QUICKVIEW
+            applySegStyle("pair_proto_qv", pairProtocol == DeviceEntry.PROTO_QUICKVIEW)
+            applySegStyle("pair_proto_rdp", pairProtocol == DeviceEntry.PROTO_RDP)
+        }, LayoutParams(-1, -2).apply { bottomMargin = metrics.dp(12f) })
+        pairUserEdit = makeFormInput(formCard, "Windows 用户名（可选）", "仅 RDP 需要，QuickView 可留空", InputType.TYPE_CLASS_TEXT)
+        pairPassEdit = makeFormInput(formCard, "Windows 密码（可选）", "仅 RDP 需要，QuickView 可留空", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         pairAliasEdit = makeFormInput(formCard, "设备备注名称（可选）", "留空自动使用电脑主机名", InputType.TYPE_CLASS_TEXT)
 
         pairSubmitBtn = TextView(context).apply {
@@ -741,7 +757,8 @@ internal class HomeScreenView(
                     pairCodeEdit.text.toString(),
                     pairAliasEdit.text.toString(),
                     pairUserEdit.text.toString(),
-                    pairPassEdit.text.toString()
+                    pairPassEdit.text.toString(),
+                    pairProtocol
                 )
             }
         }
@@ -1038,6 +1055,7 @@ internal class HomeScreenView(
             metrics = metrics,
             theme = theme,
             entry = entry,
+            onToggleProtocol = { nextProto -> onSwitchDeviceProtocol(entry, nextProto) },
             onUpdateCredentials = { name, user, pass ->
                 onUpdateDeviceCredentials(entry, name, user, pass)
             },

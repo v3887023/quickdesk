@@ -64,6 +64,23 @@ impl AndroidClipboard {
             .clone()
     }
 
+    pub(super) fn take_local_text(&self) -> Option<String> {
+        self.state
+            .lock()
+            .expect("Android clipboard lock")
+            .local_text
+            .take()
+    }
+
+    pub(super) fn set_remote_text(&self, text: String) {
+        if !text.is_empty() && text.len() <= MAX_TEXT_BYTES && !text.contains('\0') {
+            self.state
+                .lock()
+                .expect("Android clipboard lock")
+                .remote_text = Some(text);
+        }
+    }
+
     fn send(&self, message: ClipboardMessage) {
         let _ = self.tx.send(message);
         self.wake.signal();
