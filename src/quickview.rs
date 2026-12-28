@@ -176,7 +176,7 @@ async fn run_relay(
             &cfg.my_id,
             d.peer_id.trim(),
             &auth,
-            d.remote_port,
+            0,
             d.force_relay,
         )
         .await

@@ -11,6 +11,7 @@
 #include <vector>
 #include "AudioPlayer.h"
 #include "ClipboardSync.h"
+#include "FullscreenHotkeys.h"
 #include "MacCursor.h"
 
 namespace quickview {
@@ -40,6 +41,7 @@ inline bool cursorFeed, largePointer, windowsPointer;
 inline MacCursor pointerStyle;
 inline ClipboardSync clipboardSync;
 inline AudioPlayer audioPlayer;
+inline FullscreenHotkeys fullscreenHotkeys;
 inline HANDLE ownerProcess = nullptr;
 inline HWND clipWindow = nullptr;
 inline bool awaitingChange;

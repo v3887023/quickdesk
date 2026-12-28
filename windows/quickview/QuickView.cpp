@@ -141,6 +141,14 @@ static void run(HINSTANCE instance, int argc, wchar_t **argv) {
     if (!probe) {
         clipWindow = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, nullptr);
         AddClipboardFormatListener(window);
+        fullscreenHotkeys.install(window, viewParent, [](UINT vk, bool down) {
+            if (hasImage && !stopping) {
+                char buf[32];
+                int n = sprintf_s(buf, "k %d %d\n", int(vk), int(down));
+                if (!transmit(buf, n))
+                    PostMessage(window, endMessage, 0, 0);
+            }
+        });
     }
     if (workspace::owner)
         ownerProcess = OpenProcess(SYNCHRONIZE, FALSE, workspace::owner);
@@ -194,6 +202,7 @@ static void run(HINSTANCE instance, int argc, wchar_t **argv) {
     if ((!shown && !(viewParent && decoded.load())) || !snapshot.empty() || (probe && !probeSent))
         resultCode = 1;
     takePicture().sample.Reset();
+    fullscreenHotkeys.uninstall();
     if (IsWindow(window))
         DestroyWindow(window);
     if (clipWindow && IsWindow(clipWindow)) {

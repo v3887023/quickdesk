@@ -54,12 +54,13 @@ pub async fn handle_session(
 
     let disable_audio = (requested_bitrate_kbps & FLAG_DISABLE_AUDIO) != 0;
     let raw_kbps = requested_bitrate_kbps & 0x1FFF_FFFF;
-    let (bitrate, mode_desc) = if raw_kbps > 0 {
-        (raw_kbps.clamp(1000, 40000), "指定")
+    let effective_raw = if raw_kbps == 3389 || raw_kbps == 22 { 0 } else { raw_kbps };
+    let (bitrate, mode_desc) = if effective_raw > 0 {
+        (effective_raw.clamp(1000, 40000), "指定")
     } else if is_lan_direct {
         (28000, "自动·直连")
     } else {
-        (7000, "自动·中继")
+        (10000, "自动·中继")
     };
 
     let mut cmd = Command::new(&host_exe);

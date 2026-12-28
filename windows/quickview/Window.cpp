@@ -111,6 +111,7 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         wheel = 0;
         hwheel = 0;
         keyboard.reset();
+        fullscreenHotkeys.reset();
         if (GetCapture() == hwnd)
             ReleaseCapture();
         if (!stopping)

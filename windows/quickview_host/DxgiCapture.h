@@ -27,6 +27,7 @@ class DxgiCapture {
     HDC memDc_ = nullptr;
     HBITMAP dib_ = nullptr;
     void *dibBits_ = nullptr;
+    std::vector<BYTE> prevGdiBuf_;
     HCURSOR lastGdiCursor_ = nullptr;
 
     bool recreateDuplication() {
@@ -271,13 +272,17 @@ public:
         hasNewFrame = false;
         outCursorQvc1.clear();
         if (useGdi_) {
-            Sleep(timeoutMs);
             HGDIOBJ old = SelectObject(memDc_, dib_);
             BOOL ok = BitBlt(memDc_, 0, 0, int(width_), int(height_), screenDc_, originX_, originY_, SRCCOPY | CAPTUREBLT);
             SelectObject(memDc_, old);
             if (ok) {
-                ctx_->UpdateSubresource(frameTex_.Get(), 0, nullptr, dibBits_, width_ * 4, 0);
-                hasNewFrame = true;
+                size_t bytes = size_t(width_) * height_ * 4;
+                if (prevGdiBuf_.size() != bytes || std::memcmp(prevGdiBuf_.data(), dibBits_, bytes) != 0) {
+                    prevGdiBuf_.resize(bytes);
+                    std::memcpy(prevGdiBuf_.data(), dibBits_, bytes);
+                    ctx_->UpdateSubresource(frameTex_.Get(), 0, nullptr, dibBits_, width_ * 4, 0);
+                    hasNewFrame = true;
+                }
             }
             CURSORINFO ci{sizeof(ci)};
             if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor != lastGdiCursor_) {

@@ -273,6 +273,10 @@ class H264Encoder {
             br.vt = VT_UI4;
             br.ulVal = UINT32(bitrateKbps_ * 1000);
             capi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &br);
+            VARIANT q{};
+            q.vt = VT_UI4;
+            q.ulVal = 88;
+            capi->SetValue(&CODECAPI_AVEncCommonQuality, &q);
         }
 
         if (isAsync_) {

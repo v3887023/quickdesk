@@ -364,6 +364,8 @@ int wmain(int argc, wchar_t **argv) {
 
     bool fineTimer = timeBeginPeriod(1) == TIMERR_NOERROR;
     uint32_t seq = 0;
+    uint64_t lastEncodeUs = 0;
+    static constexpr uint64_t kMinFrameIntervalUs = 16667;
     std::vector<BYTE> annexB;
     std::vector<BYTE> cursorQvc1;
     int lastBitrate = bitrateKbps;
@@ -378,6 +380,16 @@ int wmain(int argc, wchar_t **argv) {
             Sleep(50);
             continue;
         }
+        uint64_t now = nowUs();
+        if (lastEncodeUs && now - lastEncodeUs < kMinFrameIntervalUs) {
+            uint64_t remainUs = kMinFrameIntervalUs - (now - lastEncodeUs);
+            DWORD ms = DWORD(remainUs / 1000);
+            if (ms > 0)
+                Sleep(ms);
+            else
+                Sleep(1);
+            continue;
+        }
         bool hasNewFrame = false;
         if (!capture.acquire(16, hasNewFrame, cursorQvc1))
             break;
@@ -389,6 +401,7 @@ int wmain(int argc, wchar_t **argv) {
             bool forceIdr = (seq == 0) || winInput.forceKeyframe.exchange(false, std::memory_order_relaxed);
             uint64_t ts = nowUs();
             if (encoder.encode(capture.frameTexture(), ts, forceIdr, annexB) && !annexB.empty()) {
+                lastEncodeUs = ts;
                 ++seq;
                 if (!sendFramed(0, seq, ts, annexB.data(), annexB.size()))
                     break;
