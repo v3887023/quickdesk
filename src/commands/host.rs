@@ -90,45 +90,95 @@ pub fn start_host_impl(app: &AppHandle, backend: &Arc<AppBackend>) -> Result<(),
     };
 
     #[cfg(windows)]
-    if !crate::edition::DEV && crate::agent::query_system_agent("status").is_some() {
-        let _ = crate::agent::query_system_agent("start");
-        let app_poll = app.clone();
-        let back_poll = backend.clone();
-        let poll_cancel = cancel.clone();
-        tauri::async_runtime::spawn(async move {
-            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
-            loop {
-                tokio::select! {
-                    _ = poll_cancel.cancelled() => break,
-                    _ = ticker.tick() => {
-                        let resp = tokio::task::spawn_blocking(|| crate::agent::query_system_agent("status"))
+    if !crate::edition::DEV {
+        let service_installed = crate::platform::is_host_service_installed();
+        let agent_alive = crate::agent::query_system_agent("status").is_some();
+        if agent_alive || service_installed {
+            let app_poll = app.clone();
+            let back_poll = backend.clone();
+            let poll_cancel = cancel.clone();
+            let fallback_server = server.clone();
+            let fallback_rt = host_rt.clone();
+            let fallback_cb = callbacks.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ready = agent_alive;
+                if !ready {
+                    *back_poll.host_status.lock().unwrap() = "等待 SYSTEM 服务就绪…".to_string();
+                    emit_state_and_tray(&app_poll, &back_poll);
+                    for _ in 0..24 {
+                        tokio::select! {
+                            _ = poll_cancel.cancelled() => return,
+                            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+                        }
+                        if tokio::task::spawn_blocking(|| crate::agent::query_system_agent("status"))
                             .await
                             .ok()
-                            .flatten();
-                        if let Some(v) = resp {
-                            let online = v.get("online").and_then(|b| b.as_bool()).unwrap_or(false);
-                            let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
-                            let logs: Vec<String> = v
-                                .get("logs")
-                                .and_then(|a| serde_json::from_value(a.clone()).ok())
-                                .unwrap_or_default();
-                            let sessions = v
-                                .get("sessions")
-                                .and_then(|a| serde_json::from_value(a.clone()).ok())
-                                .unwrap_or_default();
-                            back_poll.host_online.store(online, Ordering::SeqCst);
-                            if !status.is_empty() {
-                                *back_poll.host_status.lock().unwrap() = status;
-                            }
-                            *back_poll.host_logs.lock().unwrap() = logs;
-                            *back_poll.active_host_sessions.lock().unwrap() = sessions;
-                            emit_state_and_tray(&app_poll, &back_poll);
+                            .flatten()
+                            .is_some()
+                        {
+                            ready = true;
+                            break;
                         }
                     }
                 }
-            }
-        });
-        return Ok(());
+                if !ready {
+                    let lan_shared = fallback_rt.clone();
+                    let lan_cancel = poll_cancel.clone();
+                    let lan_callbacks = fallback_cb.clone();
+                    tauri::async_runtime::spawn(async move {
+                        crate::win_quickview_host::run_lan_direct_server(
+                            lan_shared,
+                            lan_cancel,
+                            lan_callbacks,
+                        )
+                        .await;
+                    });
+                    maintain(
+                        move || fallback_server.clone(),
+                        fallback_rt,
+                        poll_cancel,
+                        fallback_cb,
+                    )
+                    .await;
+                    return;
+                }
+
+                let _ = tokio::task::spawn_blocking(|| crate::agent::query_system_agent("start"))
+                    .await;
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
+                loop {
+                    tokio::select! {
+                        _ = poll_cancel.cancelled() => break,
+                        _ = ticker.tick() => {
+                            let resp = tokio::task::spawn_blocking(|| crate::agent::query_system_agent("status"))
+                                .await
+                                .ok()
+                                .flatten();
+                            if let Some(v) = resp {
+                                let online = v.get("online").and_then(|b| b.as_bool()).unwrap_or(false);
+                                let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                                let logs: Vec<String> = v
+                                    .get("logs")
+                                    .and_then(|a| serde_json::from_value(a.clone()).ok())
+                                    .unwrap_or_default();
+                                let sessions = v
+                                    .get("sessions")
+                                    .and_then(|a| serde_json::from_value(a.clone()).ok())
+                                    .unwrap_or_default();
+                                back_poll.host_online.store(online, Ordering::SeqCst);
+                                if !status.is_empty() {
+                                    *back_poll.host_status.lock().unwrap() = status;
+                                }
+                                *back_poll.host_logs.lock().unwrap() = logs;
+                                *back_poll.active_host_sessions.lock().unwrap() = sessions;
+                                emit_state_and_tray(&app_poll, &back_poll);
+                            }
+                        }
+                    }
+                }
+            });
+            return Ok(());
+        }
     }
 
     #[cfg(windows)]

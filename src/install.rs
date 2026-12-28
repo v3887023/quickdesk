@@ -234,9 +234,11 @@ fn bootstrap(current: &Path, canonical: &Path, args: &[String]) -> anyhow::Resul
     migrate_config(current.parent().context("无法定位原程序目录")?, dir)
         .context("复制 quickdesk.json 失败")?;
 
+    let force = args.iter().any(|s| s == "--force-install");
     let current_ver = read_pe_file_version(current)
         .unwrap_or_else(|| parse_version_tuple(crate::updater::current_version()));
-    let upgrade = !canonical.try_exists()?
+    let upgrade = force
+        || !canonical.try_exists()?
         || current_ver > read_pe_file_version(canonical).unwrap_or_default();
     let args = forwarded_args(args);
     let mut staged = None;

@@ -19,6 +19,19 @@ pub fn consume_last_update_error() -> Option<String> {
 
 pub fn cleanup_update_backup(exe: &Path) {
     let _ = std::fs::remove_file(exe.with_file_name("quickdesk.exe.bak"));
+    if let Some(dir) = exe.parent() {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("quickdesk.exe.old."))
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
 }
 
 // ProcessStartInfo.Arguments is one Windows command line, never PowerShell source.
@@ -85,6 +98,28 @@ function Get-UpdateDigest([string]$path) {
     }
 }
 
+function Request-AgentRestart {
+    if ($env:QD_UPDATE_RESTART_AGENT -ne '1') { return $false }
+    $pipe = $null
+    try {
+        $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'QuickDeskHostControl', [System.IO.Pipes.PipeDirection]::InOut)
+        $pipe.Connect(500)
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes("{""cmd"":""restart""}`n")
+        $pipe.Write($bytes, 0, $bytes.Length)
+        $pipe.Flush()
+        $buf = New-Object byte[] 256
+        $ar = $pipe.BeginRead($buf, 0, $buf.Length, $null, $null)
+        if ($ar.AsyncWaitHandle.WaitOne(1500)) {
+            [void]$pipe.EndRead($ar)
+        }
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($pipe) { $pipe.Dispose() }
+    }
+}
+
 try {
     if ([int]$env:QD_UPDATE_PID -gt 0) {
         Wait-Process -Id $env:QD_UPDATE_PID -Timeout 15 -ErrorAction SilentlyContinue
@@ -96,21 +131,49 @@ try {
         $stage = '关闭旧版 QuickDesk'
         $name = [IO.Path]::GetFileNameWithoutExtension($cur)
         $running = Get-Process -Name $name -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -ieq $cur }
+            Where-Object {
+                $p = try { $_.Path } catch { $null }
+                $p -ieq $cur
+            }
         foreach ($process in $running) {
             if ($process.HasExited) { continue }
-            [void]$process.CloseMainWindow()
+            $isHeadless = ($process.MainWindowHandle -eq [IntPtr]::Zero)
+            try { [void]$process.CloseMainWindow() } catch {}
             # Older tray-only instances ignore WM_CLOSE. Only fall back for this exact image.
-            if (!$process.WaitForExit(3000) -and $process.Path -ieq $cur) {
-                $process.Kill()
-                if (!$process.WaitForExit(3000)) { throw "旧进程未退出 (PID $($process.Id))" }
+            if (!$process.WaitForExit(3000)) {
+                $p = try { $process.Path } catch { $null }
+                if ($p -ieq $cur) {
+                    try {
+                        $process.Kill()
+                        if (!$process.WaitForExit(3000) -and !$isHeadless) {
+                            throw "旧进程未退出 (PID $($process.Id))"
+                        }
+                    } catch {
+                        if (!$isHeadless) { throw }
+                    }
+                }
             }
         }
     }
     $stage = '备份原程序'
+    if (Test-Path -LiteralPath $bak -PathType Leaf) {
+        try {
+            Remove-Item -LiteralPath $bak -Force
+        } catch {
+            $bak = Join-Path ([IO.Path]::GetDirectoryName($cur)) ("quickdesk.exe.old." + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        }
+    }
     if (Test-Path -LiteralPath $cur -PathType Leaf) {
-        Copy-Item -LiteralPath $cur -Destination $bak -Force
-        $backedUp = $true
+        for ($i = 0; $i -lt 30; $i++) {
+            try {
+                Move-Item -LiteralPath $cur -Destination $bak -Force
+                $backedUp = $true
+                break
+            } catch {
+                Start-Sleep -Milliseconds 300
+                if ($i -eq 29) { throw }
+            }
+        }
     }
     $stage = '替换程序'
     for ($i = 0; $i -lt 30; $i++) {
@@ -128,11 +191,16 @@ try {
     }
     $stage = '启动新版本'
     Start-QuickDesk
+    $restarted = Request-AgentRestart
+    if ($restarted) {
+        Start-Sleep -Milliseconds 1500
+    }
     Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
 } catch {
     $reason = "$stage 失败: $($_.Exception.Message)"
     if ($backedUp -or (!(Test-Path -LiteralPath $cur) -and (Test-Path -LiteralPath $bak))) {
         try {
+            Remove-Item -LiteralPath $cur -Force -ErrorAction SilentlyContinue
             Move-Item -LiteralPath $bak -Destination $cur -Force
         } catch {
             $reason += " / 恢复备份失败: $($_.Exception.Message)"
@@ -167,6 +235,8 @@ pub(crate) fn spawn_apply_update(
         .filter(|a| matches!(a.as_str(), "--portable" | "--no-redirect"))
         .collect();
     crate::install::write_utf8_bom_file(&script, &build_apply_update_script())?;
+    let should_restart_agent = crate::install::canonical_exe_path()
+        .is_some_and(|p| crate::install::paths_equal_ignore_case(current, &p));
     let result = crate::install::hidden_powershell(&script)
         .env("QD_UPDATE_PID", std::process::id().to_string())
         .env("QD_UPDATE_NEW", new)
@@ -177,6 +247,10 @@ pub(crate) fn spawn_apply_update(
         .env(
             "QD_UPDATE_BOOTSTRAP",
             if bootstrap_args.is_some() { "1" } else { "0" },
+        )
+        .env(
+            "QD_UPDATE_RESTART_AGENT",
+            if should_restart_agent { "1" } else { "0" },
         )
         .env(
             "QD_UPDATE_ARGS",
@@ -239,6 +313,7 @@ mod tests {
                 .env("QD_UPDATE_LOG", &log)
                 .env("QD_UPDATE_SCRIPT", &script)
                 .env("QD_UPDATE_BOOTSTRAP", "0")
+                .env("QD_UPDATE_RESTART_AGENT", "0")
                 .env("QD_UPDATE_ARGS", "/d /c echo launched>launched.txt")
                 .output()
                 .unwrap();
@@ -278,5 +353,68 @@ mod tests {
             }
         }
         fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_replaces_running_locked_executable() {
+        use std::{fs, process::Command, thread, time::Duration};
+        let root = std::env::temp_dir().join(format!("qd_locked_update_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let cmd = fs::read(system.join("cmd.exe")).unwrap();
+        let current = root.join("quickdesk.exe");
+        let new = root.join("quickdesk.exe.new");
+        let backup = root.join("quickdesk.exe.bak");
+        let stale_old = root.join("quickdesk.exe.old.deadbeef");
+        let log = root.join("quickdesk_update_error.log");
+        let script = root.join("quickdesk_apply_update.ps1");
+        let marker = root.join("launched.txt");
+
+        fs::write(&current, &cmd).unwrap();
+        fs::write(&new, &cmd).unwrap();
+        fs::write(&stale_old, b"stale").unwrap();
+
+        let mut locked_child = Command::new(&current)
+            .args(["/d", "/c", "ping -n 4 127.0.0.1 >nul"])
+            .spawn()
+            .unwrap();
+        thread::sleep(Duration::from_millis(200));
+
+        crate::install::write_utf8_bom_file(&script, &build_apply_update_script()).unwrap();
+        let output = crate::install::hidden_powershell(&script)
+            .env("QD_UPDATE_PID", "0")
+            .env("QD_UPDATE_CUR", &current)
+            .env("QD_UPDATE_NEW", &new)
+            .env("QD_UPDATE_BAK", &backup)
+            .env("QD_UPDATE_LOG", &log)
+            .env("QD_UPDATE_SCRIPT", &script)
+            .env("QD_UPDATE_BOOTSTRAP", "0")
+            .env("QD_UPDATE_RESTART_AGENT", "0")
+            .env("QD_UPDATE_ARGS", "/d /c echo launched>launched.txt")
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "update failed: {:?} {:?}",
+            output,
+            fs::read_to_string(&log)
+        );
+        for _ in 0..50 {
+            if marker.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(marker.exists(), "new exe did not launch");
+
+        let _ = locked_child.wait();
+        cleanup_update_backup(&current);
+        assert!(!backup.exists() && !stale_old.exists());
+
+        let _ = fs::remove_file(marker);
+        let _ = fs::remove_file(current);
+        let _ = fs::remove_dir_all(root);
     }
 }

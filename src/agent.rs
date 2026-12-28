@@ -109,6 +109,7 @@ mod pipe {
         cfg_arc: Arc<Mutex<AppConfig>>,
         snap: Arc<Mutex<AgentSnapshot>>,
         want_running: Arc<AtomicBool>,
+        restart_requested: Arc<AtomicBool>,
         wake: Arc<Notify>,
     ) {
         std::thread::Builder::new()
@@ -170,6 +171,7 @@ mod pipe {
                     }
 
                     let mut file = unsafe { std::fs::File::from_raw_handle(h) };
+                    let mut should_exit_pipe = false;
                     let mut buf = [0u8; 1024];
                     if let Ok(n) = file.read(&mut buf) {
                         if let Ok(req) = serde_json::from_slice::<serde_json::Value>(&buf[..n]) {
@@ -206,6 +208,13 @@ mod pipe {
                                     wake.notify_one();
                                     serde_json::json!({ "ok": true })
                                 }
+                                "restart" => {
+                                    restart_requested.store(true, Ordering::SeqCst);
+                                    want_running.store(false, Ordering::SeqCst);
+                                    wake.notify_one();
+                                    should_exit_pipe = true;
+                                    serde_json::json!({ "ok": true })
+                                }
                                 _ => {
                                     let mut cur = snap.lock().unwrap().clone();
                                     cur.pair_code = shared
@@ -234,6 +243,9 @@ mod pipe {
                         DisconnectNamedPipe(raw);
                         CloseHandle(raw);
                     }
+                    if should_exit_pipe {
+                        break;
+                    }
                 }
             })
             .ok();
@@ -258,12 +270,63 @@ mod pipe {
         _cfg_arc: Arc<Mutex<AppConfig>>,
         _snap: Arc<Mutex<AgentSnapshot>>,
         _want_running: Arc<AtomicBool>,
+        _restart_requested: Arc<AtomicBool>,
         _wake: Arc<Notify>,
     ) {
     }
 }
 
 pub(crate) use pipe::query_system_agent;
+
+#[cfg(windows)]
+fn spawn_agent_restart_helper() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+    let pid = std::process::id();
+    let script = format!(
+        r#"$p = {pid};
+Wait-Process -Id $p -Timeout 10 -ErrorAction SilentlyContinue;
+Start-Sleep -Milliseconds 400;
+$started = $false;
+for ($i = 0; $i -lt 15; $i++) {{
+    $t = Get-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue;
+    if (!$t) {{ break }}
+    if ($t.State -ne 'Running') {{
+        Start-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue;
+        $started = $true;
+        break
+    }}
+    Start-Sleep -Milliseconds 300
+}}
+if (!$started) {{
+    $t = Get-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue;
+    if ($t -and $t.Actions.Count -gt 0 -and $t.Actions[0].Execute) {{
+        Start-Process -FilePath $t.Actions[0].Execute -ArgumentList $t.Actions[0].Arguments -WindowStyle Hidden
+    }}
+}}"#
+    );
+    let args = [
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        &script,
+    ];
+    let res = std::process::Command::new("powershell.exe")
+        .args(args)
+        .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn();
+    if res.is_err() {
+        let _ = std::process::Command::new("powershell.exe")
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .spawn();
+    }
+}
 
 pub(crate) fn run_headless_agent(args: &[String]) -> i32 {
     let pair_token_file = args
@@ -272,10 +335,10 @@ pub(crate) fn run_headless_agent(args: &[String]) -> i32 {
         .map(|w| w[1].clone());
 
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-    rt.block_on(async {
+    let (code, should_restart) = rt.block_on(async {
         let cfg = load_config();
         let Ok(host_sk) = decode_key_32(&cfg.host.host_sk_b64) else {
-            return 1;
+            return (1, false);
         };
         let host_uuid = Uuid::parse_str(&cfg.host.host_uuid)
             .map(|u| u.as_bytes().to_vec())
@@ -305,6 +368,7 @@ pub(crate) fn run_headless_agent(args: &[String]) -> i32 {
             pair_code: None,
         }));
         let want_running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let restart_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let wake = Arc::new(Notify::new());
 
         pipe::spawn_pipe_server(
@@ -312,8 +376,17 @@ pub(crate) fn run_headless_agent(args: &[String]) -> i32 {
             cfg_arc.clone(),
             snap.clone(),
             want_running.clone(),
+            restart_requested.clone(),
             wake.clone(),
         );
+
+        #[cfg(windows)]
+        tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if let Ok(exe) = std::env::current_exe() {
+                crate::updater::cleanup_update_backup(&exe);
+            }
+        });
 
         let shared_sync = shared.clone();
         let cfg_sync = cfg_arc.clone();
@@ -334,7 +407,13 @@ pub(crate) fn run_headless_agent(args: &[String]) -> i32 {
         });
 
         loop {
+            if restart_requested.load(std::sync::atomic::Ordering::SeqCst) {
+                return (0, true);
+            }
             while !want_running.load(std::sync::atomic::Ordering::SeqCst) {
+                if restart_requested.load(std::sync::atomic::Ordering::SeqCst) {
+                    return (0, true);
+                }
                 {
                     let mut s = snap.lock().unwrap();
                     s.running = false;
@@ -343,6 +422,9 @@ pub(crate) fn run_headless_agent(args: &[String]) -> i32 {
                     s.status = "SYSTEM 服务已暂停".to_string();
                 }
                 wake.notified().await;
+                if restart_requested.load(std::sync::atomic::Ordering::SeqCst) {
+                    return (0, true);
+                }
             }
 
             {
@@ -391,15 +473,17 @@ pub(crate) fn run_headless_agent(args: &[String]) -> i32 {
             };
 
             #[cfg(windows)]
-            {
+            let lan_task = {
                 let lan_shared = shared.clone();
                 let lan_cancel = cancel.clone();
                 let lan_cb = callbacks.clone();
-                tokio::spawn(async move {
+                Some(tokio::spawn(async move {
                     crate::win_quickview_host::run_lan_direct_server(lan_shared, lan_cancel, lan_cb)
                         .await;
-                });
-            }
+                }))
+            };
+            #[cfg(not(windows))]
+            let lan_task: Option<tokio::task::JoinHandle<()>> = None;
 
             let srv_cfg = cfg_arc.clone();
             let main_shared = shared.clone();
@@ -416,16 +500,38 @@ pub(crate) fn run_headless_agent(args: &[String]) -> i32 {
 
             loop {
                 tokio::select! {
-                    _ = &mut host_task => break,
+                    _ = &mut host_task => {
+                        cancel.cancel();
+                        if let Some(lt) = lan_task {
+                            let _ = tokio::time::timeout(Duration::from_secs(2), lt).await;
+                        }
+                        break;
+                    }
                     _ = wake.notified() => {
-                        if !want_running.load(std::sync::atomic::Ordering::SeqCst) {
+                        if !want_running.load(std::sync::atomic::Ordering::SeqCst)
+                            || restart_requested.load(std::sync::atomic::Ordering::SeqCst)
+                        {
                             cancel.cancel();
-                            let _ = host_task.await;
+                            let _ = tokio::time::timeout(Duration::from_secs(3), host_task).await;
+                            if let Some(lt) = lan_task {
+                                let _ = tokio::time::timeout(Duration::from_secs(2), lt).await;
+                            }
                             break;
                         }
                     }
                 }
             }
+            if restart_requested.load(std::sync::atomic::Ordering::SeqCst) {
+                return (0, true);
+            }
         }
-    })
+    });
+    drop(rt);
+    #[cfg(windows)]
+    if should_restart {
+        spawn_agent_restart_helper();
+    }
+    #[cfg(not(windows))]
+    let _ = should_restart;
+    code
 }
