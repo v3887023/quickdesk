@@ -79,6 +79,7 @@ impl Lab {
             "device": s.map_or("", |s| s.name.as_str()), "tabs": tabs, "active": active,
             "bindings": &self.bindings,
             "transfers": s.map(|s| s.transfers.visible()).unwrap_or_default(),
+            "stats": s.and_then(|s| s.stats.as_ref()),
             "retry":s.and_then(|s|s.retry),
             "layout": s.map_or("", |s| s.layout.as_str()), "busy": s.is_some_and(|s| s.pending),
             "dragging": f.dragging, "dropSlot": f.drop_slot, "dark": self.dark,

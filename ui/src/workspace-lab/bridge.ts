@@ -26,10 +26,25 @@ export interface Transfer {
   status: "running" | "finished" | "cancelled" | "failed" | "stopped";
 }
 
+export interface QuickViewStats {
+  route: string;
+  width: number;
+  height: number;
+  fps: number;
+  lag_ms: number;
+  rx_bytes: number;
+  tx_bytes: number;
+  rx_bps: number;
+  gaps: number;
+  path: string;
+}
+
 interface Progress { index: number; transfers: Transfer[] }
+interface StatsEvent { index: number; stats: QuickViewStats }
 
 export interface WorkspaceState {
   transfers: Transfer[];
+  stats?: QuickViewStats | null;
   dark: boolean;
   fullscreen: boolean;
   bar: boolean;
@@ -49,7 +64,7 @@ export interface WorkspaceState {
 
 type Action = "cancelTransfer" | "ready" | "cancelRetry" | "new" | "devices" | "closeTab" | "select" | "capture" | "drop" | "detach" | "drag" | "menu" | "settings"
   | "apply" | "dismiss" | "minimize" | "maximize" | "fullscreen" | "close" | "disconnect"
-  | "macCursor" | "shortcut";
+  | "macCursor" | "sendSas" | "shortcut";
 
 export type Command = (action: Action, data?: Record<string, number | string>) => void;
 export interface Props { state: WorkspaceState; send: Command }
@@ -59,15 +74,22 @@ export function useWorkspace() {
   const [failed, setFailed] = useState(false);
   const revision = useRef(0);
   const latest = useRef<Progress>();
+  const latestStats = useRef<StatsEvent>();
   const send = useCallback<Command>((action, data = {}) => {
     const seq = ++revision.current;
     const before = latest.current;
+    const beforeStats = latestStats.current;
     void invoke<WorkspaceState | null>("workspace_lab", { action, data }).then(next => {
       if (seq !== revision.current || !next) return;
       // 取消响应可能落后于终态事件，不能让旧快照把「已取消」改回「传输中」。
       const progress = latest.current;
-      update(progress && progress !== before && progress.index === next.active && !next.retry
-        ? { ...next, transfers: progress.transfers } : next);
+      const statsEv = latestStats.current;
+      let merged = progress && progress !== before && progress.index === next.active && !next.retry
+        ? { ...next, transfers: progress.transfers } : next;
+      if (statsEv && statsEv !== beforeStats && statsEv.index === next.active && !next.retry) {
+        merged = { ...merged, stats: statsEv.stats };
+      }
+      update(merged);
       setFailed(false);
     }).catch(() => { if (seq === revision.current) setFailed(true); });
   }, []);
@@ -84,11 +106,18 @@ export function useWorkspace() {
       const { index, transfers } = latest.current;
       update(prev => prev?.active === index ? { ...prev, transfers } : prev);
     }
+    function onStats(event: Event) {
+      latestStats.current = (event as CustomEvent<StatsEvent>).detail;
+      const { index, stats } = latestStats.current;
+      update(prev => prev?.active === index ? { ...prev, stats } : prev);
+    }
     window.addEventListener("quickdesk-transfers", progress);
+    window.addEventListener("quickdesk-stats", onStats);
     window.addEventListener("quickdesk-lab", receive);
     send("ready");
     return () => {
       window.removeEventListener("quickdesk-transfers", progress);
+      window.removeEventListener("quickdesk-stats", onStats);
       window.removeEventListener("quickdesk-lab", receive);
     };
   }, [send]);

@@ -193,6 +193,19 @@ impl Lab {
                 f.overlay("none");
                 focus = Some(i);
             }
+            "sendSas" => {
+                current()?;
+                let session = self
+                    .sessions
+                    .values()
+                    .find(|s| s.quick_view && !s.is_mac && s.screens.contains(&active))
+                    .context("找不到 Windows QuickView 会话")?;
+                let panel = session.panels.handles[0];
+                let engine = session.engine;
+                native::ui(&self.app, move || native::quickview_sas(panel, engine)).await?;
+                f.overlay("none");
+                focus = Some(i);
+            }
             "cancelTransfer" => {
                 current()?;
                 let id = data["id"].as_str().context("缺少传输编号")?;

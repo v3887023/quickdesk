@@ -46,6 +46,7 @@ void report() {
     swprintf_s(title, L"QuickView    |    Mac    %u \u00d7 %u     \u2022     %.1f fps     \u2022     %hs     \u2022     %ls",
                width, height, fps, pathLabel.c_str(), embeddedCursor ? L"Mac 视频光标" : pointerStyle.label());
     SetWindowText(window, title);
+    workspace::reportStats(width, height, fps, lag, g - prevGaps, pathLabel.c_str());
     prevPackets = n;
     prevDecoded = d;
     prevShown = shown;

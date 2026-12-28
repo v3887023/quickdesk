@@ -114,10 +114,25 @@ impl FramedPeerStream {
     }
 }
 
+#[derive(Default)]
+pub struct BridgeTraffic {
+    pub rx_bytes: std::sync::atomic::AtomicU64,
+    pub tx_bytes: std::sync::atomic::AtomicU64,
+}
+
 pub async fn bridge_encrypted_tcp(
     peer: FramedPeerStream,
     local: TcpStream,
     cancel: CancellationToken,
+) -> Result<()> {
+    bridge_encrypted_tcp_with_stats(peer, local, cancel, None).await
+}
+
+pub async fn bridge_encrypted_tcp_with_stats(
+    peer: FramedPeerStream,
+    local: TcpStream,
+    cancel: CancellationToken,
+    stats: Option<std::sync::Arc<BridgeTraffic>>,
 ) -> Result<()> {
     let _ = local.set_nodelay(true);
     let (peer_tcp, enc, leftover) = peer.into_encrypted_parts()?;
@@ -135,6 +150,8 @@ pub async fn bridge_encrypted_tcp(
     let tx_cancel = cancel.child_token();
     let rx_stop = rx_cancel.clone();
     let tx_stop = tx_cancel.clone();
+    let rx_stats = stats.clone();
+    let tx_stats = stats;
 
     let mut t_rx = tokio::spawn(async move {
         loop {
@@ -147,6 +164,10 @@ pub async fn bridge_encrypted_tcp(
                 Some(Ok(mut frame)) => {
                     enc_r.dec(&mut frame)?;
                     if !frame.is_empty() {
+                        if let Some(s) = &rx_stats {
+                            s.rx_bytes
+                                .fetch_add(frame.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                        }
                         local_w.write_all(&frame).await?;
                     }
                 }
@@ -167,6 +188,10 @@ pub async fn bridge_encrypted_tcp(
             match read_res {
                 Ok(0) => return Ok(()),
                 Ok(n) => {
+                    if let Some(s) = &tx_stats {
+                        s.tx_bytes
+                            .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                    }
                     let ct = enc_w.enc(&buf[..n]);
                     framed_w.send(Bytes::from(ct)).await?;
                 }

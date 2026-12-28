@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include "DesktopSwitch.h"
 
 namespace quickview_host {
 
@@ -23,6 +24,11 @@ class DxgiCapture {
     UINT width_ = 0, height_ = 0;
     int originX_ = 0, originY_ = 0;
     bool useGdi_ = false;
+    bool tempGdiFallback_ = false;
+    HDESK captureDesk_ = nullptr;
+    std::wstring captureDeskName_;
+    ULONGLONG lastDeskCheckMs_ = 0;
+    ULONGLONG lastDxgiRetryMs_ = 0;
     HDC screenDc_ = nullptr;
     HDC memDc_ = nullptr;
     HBITMAP dib_ = nullptr;
@@ -30,10 +36,71 @@ class DxgiCapture {
     std::vector<BYTE> prevGdiBuf_;
     HCURSOR lastGdiCursor_ = nullptr;
 
-    bool recreateDuplication() {
+    void releaseGdiDc() {
+        if (screenDc_) {
+            ReleaseDC(nullptr, screenDc_);
+            screenDc_ = nullptr;
+        }
+    }
+
+    bool ensureGdiSurfaces() {
+        if (!screenDc_)
+            screenDc_ = GetDC(nullptr);
+        if (!memDc_)
+            memDc_ = CreateCompatibleDC(screenDc_);
+        if (!dib_) {
+            BITMAPINFO bi{};
+            bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+            bi.bmiHeader.biWidth = LONG(width_);
+            bi.bmiHeader.biHeight = -LONG(height_);
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            dib_ = CreateDIBSection(memDc_, &bi, DIB_RGB_COLORS, &dibBits_, nullptr, 0);
+        }
+        return screenDc_ && memDc_ && dib_ && dibBits_;
+    }
+
+    void captureGdiIntoFrameTex(bool &hasNewFrame, std::vector<BYTE> &outCursorQvc1) {
+        if (!ensureGdiSurfaces())
+            return;
+        HGDIOBJ old = SelectObject(memDc_, dib_);
+        BOOL ok = BitBlt(memDc_, 0, 0, int(width_), int(height_), screenDc_, originX_, originY_, SRCCOPY | CAPTUREBLT);
+        SelectObject(memDc_, old);
+        if (ok) {
+            size_t bytes = size_t(width_) * height_ * 4;
+            if (prevGdiBuf_.size() != bytes || std::memcmp(prevGdiBuf_.data(), dibBits_, bytes) != 0) {
+                prevGdiBuf_.resize(bytes);
+                std::memcpy(prevGdiBuf_.data(), dibBits_, bytes);
+                ctx_->UpdateSubresource(frameTex_.Get(), 0, nullptr, dibBits_, width_ * 4, 0);
+                hasNewFrame = true;
+            }
+        }
+        CURSORINFO ci{sizeof(ci)};
+        if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor != lastGdiCursor_) {
+            lastGdiCursor_ = ci.hCursor;
+            auto next = cursorHandleToQvc1(ci.hCursor);
+            if (!next.empty() && next != lastQvc1_) {
+                lastQvc1_ = next;
+                outCursorQvc1 = std::move(next);
+            }
+        }
+    }
+
+    bool recreateDuplication(bool *dimensionsChanged = nullptr) {
         dup_.Reset();
         if (!output1_)
             return false;
+        if (dimensionsChanged) {
+            DXGI_OUTPUT_DESC od{};
+            if (SUCCEEDED(output1_->GetDesc(&od))) {
+                UINT nw = UINT(od.DesktopCoordinates.right - od.DesktopCoordinates.left) & ~1u;
+                UINT nh = UINT(od.DesktopCoordinates.bottom - od.DesktopCoordinates.top) & ~1u;
+                if (nw >= 200 && nh >= 200 && (nw != width_ || nh != height_)) {
+                    *dimensionsChanged = true;
+                    return false;
+                }
+            }
+        }
         HRESULT hr = output1_->DuplicateOutput(device_.Get(), &dup_);
         if (FAILED(hr))
             fprintf(stderr, "DxgiCapture DuplicateOutput hr=0x%08lx\n", hr);
@@ -160,6 +227,7 @@ class DxgiCapture {
 
 public:
     bool init() {
+        syncThreadToInputDesktop(captureDesk_, captureDeskName_);
         ComPtr<IDXGIFactory1> factory;
         HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
         if (FAILED(hr) || !factory) {
@@ -221,7 +289,7 @@ public:
         }
 
         if (!dup_) {
-            // Fallback to GDI BitBlt + hardware D3D11 device for encoding (e.g., active RDP/virtual adapter).
+            // Fallback to GDI BitBlt + hardware D3D11 device for encoding (e.g., active RDP/Winlogon/virtual adapter).
             useGdi_ = true;
             originX_ = 0;
             originY_ = 0;
@@ -234,16 +302,7 @@ public:
                 fprintf(stderr, "DxgiCapture GDI fallback D3D11CreateDevice hr=0x%08lx\n", hr);
                 return false;
             }
-            screenDc_ = GetDC(nullptr);
-            memDc_ = CreateCompatibleDC(screenDc_);
-            BITMAPINFO bi{};
-            bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-            bi.bmiHeader.biWidth = LONG(width_);
-            bi.bmiHeader.biHeight = -LONG(height_);
-            bi.bmiHeader.biPlanes = 1;
-            bi.bmiHeader.biBitCount = 32;
-            dib_ = CreateDIBSection(memDc_, &bi, DIB_RGB_COLORS, &dibBits_, nullptr, 0);
-            if (!screenDc_ || !memDc_ || !dib_ || !dibBits_)
+            if (!ensureGdiSurfaces())
                 return false;
             fprintf(stderr, "DxgiCapture using GDI fallback %ux%u\n", width_, height_);
         }
@@ -288,41 +347,70 @@ public:
     bool acquire(UINT timeoutMs, bool &hasNewFrame, std::vector<BYTE> &outCursorQvc1) {
         hasNewFrame = false;
         outCursorQvc1.clear();
+        ULONGLONG tickMs = GetTickCount64();
+        if (tickMs - lastDeskCheckMs_ >= 250) {
+            lastDeskCheckMs_ = tickMs;
+            if (syncThreadToInputDesktop(captureDesk_, captureDeskName_)) {
+                releaseGdiDc();
+                if (!useGdi_) {
+                    bool dimsChanged = false;
+                    if (recreateDuplication(&dimsChanged)) {
+                        tempGdiFallback_ = false;
+                    } else if (dimsChanged) {
+                        return false;
+                    } else {
+                        tempGdiFallback_ = true;
+                    }
+                }
+            }
+        }
         if (useGdi_) {
-            HGDIOBJ old = SelectObject(memDc_, dib_);
-            BOOL ok = BitBlt(memDc_, 0, 0, int(width_), int(height_), screenDc_, originX_, originY_, SRCCOPY | CAPTUREBLT);
-            SelectObject(memDc_, old);
-            if (ok) {
-                size_t bytes = size_t(width_) * height_ * 4;
-                if (prevGdiBuf_.size() != bytes || std::memcmp(prevGdiBuf_.data(), dibBits_, bytes) != 0) {
-                    prevGdiBuf_.resize(bytes);
-                    std::memcpy(prevGdiBuf_.data(), dibBits_, bytes);
-                    ctx_->UpdateSubresource(frameTex_.Get(), 0, nullptr, dibBits_, width_ * 4, 0);
-                    hasNewFrame = true;
-                }
-            }
-            CURSORINFO ci{sizeof(ci)};
-            if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor != lastGdiCursor_) {
-                lastGdiCursor_ = ci.hCursor;
-                auto next = cursorHandleToQvc1(ci.hCursor);
-                if (!next.empty() && next != lastQvc1_) {
-                    lastQvc1_ = next;
-                    outCursorQvc1 = std::move(next);
-                }
-            }
+            captureGdiIntoFrameTex(hasNewFrame, outCursorQvc1);
             return true;
         }
-        if (!dup_ && !recreateDuplication()) {
-            Sleep(50);
-            return true;
+        if (tempGdiFallback_) {
+            if (tickMs - lastDxgiRetryMs_ >= 1000) {
+                lastDxgiRetryMs_ = tickMs;
+                bool dimsChanged = false;
+                if (recreateDuplication(&dimsChanged)) {
+                    tempGdiFallback_ = false;
+                    releaseGdiDc();
+                } else if (dimsChanged) {
+                    return false;
+                }
+            }
+            if (tempGdiFallback_) {
+                captureGdiIntoFrameTex(hasNewFrame, outCursorQvc1);
+                Sleep(16);
+                return true;
+            }
+        }
+        if (!dup_) {
+            bool dimsChanged = false;
+            if (!recreateDuplication(&dimsChanged)) {
+                if (dimsChanged)
+                    return false;
+                tempGdiFallback_ = true;
+                captureGdiIntoFrameTex(hasNewFrame, outCursorQvc1);
+                Sleep(16);
+                return true;
+            }
         }
         DXGI_OUTDUPL_FRAME_INFO info{};
         ComPtr<IDXGIResource> res;
         HRESULT hr = dup_->AcquireNextFrame(timeoutMs, &info, &res);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT)
             return true;
-        if (hr == DXGI_ERROR_ACCESS_LOST) {
-            recreateDuplication();
+        if (hr == DXGI_ERROR_ACCESS_LOST || hr == E_ACCESSDENIED) {
+            syncThreadToInputDesktop(captureDesk_, captureDeskName_);
+            releaseGdiDc();
+            bool dimsChanged = false;
+            if (!recreateDuplication(&dimsChanged)) {
+                if (dimsChanged)
+                    return false;
+                tempGdiFallback_ = true;
+                captureGdiIntoFrameTex(hasNewFrame, outCursorQvc1);
+            }
             return true;
         }
         if (FAILED(hr))
@@ -357,6 +445,7 @@ public:
         if (dib_) DeleteObject(dib_);
         if (memDc_) DeleteDC(memDc_);
         if (screenDc_) ReleaseDC(nullptr, screenDc_);
+        if (captureDesk_) CloseDesktop(captureDesk_);
     }
 };
 

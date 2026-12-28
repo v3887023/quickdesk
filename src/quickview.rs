@@ -3,7 +3,9 @@
 use crate::{
     config::{decode_key_32, AppConfig, DeviceConfig},
     launcher::{ConnPhase, Notify},
-    protocol::tunnel::{bridge_encrypted_tcp, login_mac_stream, PeerAuth},
+    protocol::tunnel::{
+        bridge_encrypted_tcp_with_stats, login_mac_stream, BridgeTraffic, PeerAuth,
+    },
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::{
@@ -307,20 +309,104 @@ async fn run_relay(
         ensure!(&got_token == local_token.as_bytes(), "本地查看器令牌校验失败");
         drop(listener);
 
+        let traffic = std::sync::Arc::new(BridgeTraffic::default());
+        let session_started = std::time::Instant::now();
         let bridge_cancel = cancel.child_token();
         let bridge_token = bridge_cancel.clone();
+        let bridge_traffic = traffic.clone();
         let mut bridge_task = tokio::spawn(async move {
-            bridge_encrypted_tcp(peer_stream, viewer_tcp, bridge_token).await
+            bridge_encrypted_tcp_with_stats(peer_stream, viewer_tcp, bridge_token, Some(bridge_traffic)).await
         });
 
-        if let Some(tab) = &mut view {
-            if !viewer::attach(&mut viewer, tab).await? {
-                bridge_cancel.cancel();
-                let _ = viewer.kill().await;
-                return Ok(());
+        #[cfg(feature = "tauri-workspace")]
+        let stats_out = if let Some(tab) = &mut view {
+            match viewer::attach(&mut viewer, tab).await? {
+                Some(pair) => Some(pair),
+                None => {
+                    bridge_cancel.cancel();
+                    let _ = viewer.kill().await;
+                    return Ok(());
+                }
             }
         } else {
             viewer::wait_viewer(&mut viewer).await?;
+            None
+        };
+        #[cfg(not(feature = "tauri-workspace"))]
+        {
+            viewer::wait_viewer(&mut viewer).await?;
+        }
+
+        #[cfg(feature = "tauri-workspace")]
+        let total_gaps = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        #[cfg(feature = "tauri-workspace")]
+        let last_dims = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+
+        #[cfg(feature = "tauri-workspace")]
+        if let (Some(tab), Some((mut stdout_reader, init_w, init_h))) = (view.as_ref(), stats_out) {
+            let stats_tab_key = tab.key().to_string();
+            let stats_cancel = bridge_cancel.clone();
+            let stats_traffic = traffic.clone();
+            let stats_route = mode_label.to_string();
+            let stats_gaps = total_gaps.clone();
+            let stats_dims = last_dims.clone();
+            if init_w > 0 && init_h > 0 {
+                stats_dims.store(((init_w as u64) << 32) | (init_h as u64), std::sync::atomic::Ordering::Relaxed);
+            }
+            tokio::spawn(async move {
+                let mut cur = workspace::QuickViewStats {
+                    route: stats_route,
+                    width: init_w,
+                    height: init_h,
+                    ..Default::default()
+                };
+                let mut prev_rx = 0u64;
+                let mut line = String::new();
+                let mut tick = tokio::time::interval(Duration::from_secs(1));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        _ = stats_cancel.cancelled() => break,
+                        _ = tick.tick() => {
+                            let rx = stats_traffic.rx_bytes.load(std::sync::atomic::Ordering::Relaxed);
+                            let tx = stats_traffic.tx_bytes.load(std::sync::atomic::Ordering::Relaxed);
+                            cur.rx_bps = rx.saturating_sub(prev_rx);
+                            cur.rx_bytes = rx;
+                            cur.tx_bytes = tx;
+                            prev_rx = rx;
+                            workspace::update_stats_for_key(&stats_tab_key, cur.clone());
+                        }
+                        res = stdout_reader.read_line(&mut line) => {
+                            match res {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {
+                                    if let Some(rest) = line.trim().strip_prefix("QUICKVIEW_STATS ") {
+                                        let mut parts = rest.split_whitespace();
+                                        if let (Some(w), Some(h), Some(fps), Some(lag), Some(gaps), Some(path)) = (
+                                            parts.next().and_then(|s| s.parse::<u32>().ok()),
+                                            parts.next().and_then(|s| s.parse::<u32>().ok()),
+                                            parts.next().and_then(|s| s.parse::<f32>().ok()),
+                                            parts.next().and_then(|s| s.parse::<f32>().ok()),
+                                            parts.next().and_then(|s| s.parse::<u32>().ok()),
+                                            parts.next(),
+                                        ) {
+                                            cur.width = w;
+                                            cur.height = h;
+                                            cur.fps = fps;
+                                            cur.lag_ms = lag;
+                                            cur.gaps = gaps;
+                                            cur.path = if path == "-" { String::new() } else { path.to_string() };
+                                            stats_gaps.fetch_add(gaps as u64, std::sync::atomic::Ordering::Relaxed);
+                                            stats_dims.store(((w as u64) << 32) | (h as u64), std::sync::atomic::Ordering::Relaxed);
+                                        }
+                                    }
+                                    line.clear();
+                                }
+                            }
+                        }
+                    }
+                }
+            });
         }
 
         span.mark("viewer_ready");
@@ -338,22 +424,52 @@ async fn run_relay(
             }
         };
 
+        let log_summary = |ok_or_end: bool| {
+            let dur_ms = session_started.elapsed().as_millis().max(1) as u64;
+            let rx = traffic.rx_bytes.load(std::sync::atomic::Ordering::Relaxed);
+            let tx = traffic.tx_bytes.load(std::sync::atomic::Ordering::Relaxed);
+            let avg_kbps = (rx.saturating_mul(8)) / dur_ms;
+            #[cfg(feature = "tauri-workspace")]
+            let (gaps_v, dims_v) = (
+                total_gaps.load(std::sync::atomic::Ordering::Relaxed),
+                last_dims.load(std::sync::atomic::Ordering::Relaxed),
+            );
+            #[cfg(not(feature = "tauri-workspace"))]
+            let (gaps_v, dims_v) = (0u64, 0u64);
+            span.event(
+                "quickview_session_summary",
+                &[
+                    ("clean", ok_or_end as i64),
+                    ("duration_ms", dur_ms as i64),
+                    ("rx_bytes", rx as i64),
+                    ("tx_bytes", tx as i64),
+                    ("avg_kbps", avg_kbps as i64),
+                    ("gaps", gaps_v as i64),
+                    ("width", (dims_v >> 32) as i64),
+                    ("height", (dims_v & 0xFFFF_FFFF) as i64),
+                ],
+            );
+        };
+
         let drop_reason: Result<()> = tokio::select! {
             biased;
             _ = cancel.cancelled() => {
                 bridge_cancel.cancel();
                 let _ = viewer.kill().await;
+                log_summary(true);
                 return Ok(());
             }
             closed = closed => {
                 span.mark("view_closed");
                 bridge_cancel.cancel();
                 let _ = viewer.kill().await;
+                log_summary(true);
                 return closed;
             }
             res = &mut bridge_task => {
                 bridge_cancel.cancel();
                 let _ = viewer.kill().await;
+                log_summary(false);
                 match res {
                     Ok(Ok(())) => Err(anyhow::anyhow!("Mac 连接已断开")),
                     Ok(Err(e)) => Err(e),
@@ -364,6 +480,7 @@ async fn run_relay(
                 bridge_cancel.cancel();
                 let st = status?;
                 span.event("viewer_exit", &[("code", st.code().unwrap_or(-1) as i64)]);
+                log_summary(st.success());
                 if st.success() {
                     return Ok(());
                 }
@@ -479,7 +596,7 @@ async fn run_lan_ssh(d: &DeviceConfig, notify: &Notify, span: &crate::diagnostic
     drop(line);
     let input = viewer.stdin.take().context("无法同步光标")?;
     let label = if let Some(tab) = &mut view {
-        if !viewer::attach(&mut viewer, tab).await? {
+        if viewer::attach(&mut viewer, tab).await?.is_none() {
             return Ok(());
         }
         "LAN · QuickView · Tab"

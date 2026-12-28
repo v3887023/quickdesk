@@ -8,6 +8,7 @@
 namespace quickview::workspace {
 inline DWORD owner = 0;
 inline constexpr UINT cursorMessage = WM_APP + 0x473;
+inline constexpr UINT sasMessage = WM_APP + 0x474;
 
 inline UINT_PTR decimal(const wchar_t *name) {
     wchar_t text[32]{};
@@ -53,5 +54,16 @@ inline void announce(HWND child, HWND panel, UINT w, UINT h) {
     if (len <= 0 || !WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, DWORD(len), &written, nullptr)
         || written != DWORD(len))
         throw std::runtime_error("QuickView workspace closed");
+}
+
+inline void reportStats(UINT w, UINT h, double fps, double lagMs, unsigned gaps, const char *path) {
+    if (!owner) return;
+    char line[160]{};
+    int len = sprintf_s(line, "QUICKVIEW_STATS %u %u %.1f %.1f %u %s\n",
+                        w, h, fps, lagMs, gaps, (path && *path) ? path : "-");
+    if (len > 0) {
+        DWORD written = 0;
+        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, DWORD(len), &written, nullptr);
+    }
 }
 } // namespace quickview::workspace

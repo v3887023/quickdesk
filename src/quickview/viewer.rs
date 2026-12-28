@@ -72,19 +72,33 @@ fn ready(line: &str) -> bool {
     })
 }
 
-pub(super) async fn attach(child: &mut Child, tab: &mut SessionViews) -> Result<bool> {
+pub(super) async fn attach(
+    child: &mut Child,
+    tab: &mut SessionViews,
+) -> Result<Option<(BufReader<tokio::process::ChildStdout>, u32, u32)>> {
     let mut line = String::new();
     let pipe = child.stdout.take().context("缺少 Mac 窗口状态管道")?;
-    timeout(
-        Duration::from_secs(14),
-        BufReader::new(pipe.take(64)).read_line(&mut line),
-    )
+    let mut reader = BufReader::new(pipe);
+    timeout(Duration::from_secs(14), async {
+        let mut limited = (&mut reader).take(64);
+        limited.read_line(&mut line).await
+    })
     .await
     .context("等待 Mac 画面超时")??;
     ensure!(ready(&line), "Mac 查看器没有就绪，请检查连接和权限");
+    let (w, h) = line
+        .strip_prefix("QUICKVIEW_READY ")
+        .and_then(|s| s.trim().split_once('x'))
+        .and_then(|(ws, hs)| Some((ws.parse::<u32>().ok()?, hs.parse::<u32>().ok()?)))
+        .unwrap_or((0, 0));
     // 工作区还会校验该 PID 和面板的父子关系。Mac 暂不接受 RDP 布局指令。
-    tab.present(child.id().context("Mac 查看器已退出")?, String::new())
-        .await
+    if !tab
+        .present(child.id().context("Mac 查看器已退出")?, String::new())
+        .await?
+    {
+        return Ok(None);
+    }
+    Ok(Some((reader, w, h)))
 }
 
 #[cfg(test)]

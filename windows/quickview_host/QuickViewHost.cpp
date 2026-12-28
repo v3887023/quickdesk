@@ -10,12 +10,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "ClipboardSync.h"
+#include "DisplayModeGuard.h"
 #include "DxgiCapture.h"
 #include "H264Encoder.h"
 #include "LoopbackAudio.h"
@@ -194,6 +196,8 @@ int wmain(int argc, wchar_t **argv) {
     int bitrateKbps = 24000;
     bool enableAudio = true;
     DWORD parentPid = 0;
+    UINT reqW = 0, reqH = 0;
+    int reqDpi = 0;
 
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
@@ -203,6 +207,14 @@ int wmain(int argc, wchar_t **argv) {
             enableAudio = false;
         } else if (a == L"--parent-pid" && i + 1 < argc) {
             parentPid = DWORD(_wtol(argv[++i]));
+        } else if (a == L"--req-display" && i + 1 < argc) {
+            unsigned w = 0, h = 0;
+            int dpi = 0;
+            if (swscanf_s(argv[++i], L"%ux%u@%d", &w, &h, &dpi) >= 2) {
+                reqW = w;
+                reqH = h;
+                reqDpi = dpi;
+            }
         }
     }
 
@@ -278,6 +290,13 @@ int wmain(int argc, wchar_t **argv) {
     }
     rcvTimeout = 0;
     setsockopt(g_client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&rcvTimeout), sizeof(rcvTimeout));
+
+    std::unique_ptr<DisplayModeGuard> displayGuard;
+    if (reqW >= 640 && reqH >= 480) {
+        displayGuard = std::make_unique<DisplayModeGuard>(reqW, reqH, reqDpi);
+        if (displayGuard->didSwitch())
+            Sleep(200);
+    }
 
     DxgiCapture capture;
     if (!capture.init()) {

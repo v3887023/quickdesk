@@ -4,11 +4,14 @@ use crate::protocol::host::{
     handle_peer_tcp_direct, send_login_error, send_peer_info, HostCallbacks, HostRuntimeState,
     HostSessionInfo,
 };
-use crate::protocol::tunnel::{bridge_encrypted_tcp, FramedPeerStream, LAN_DIRECT_PORT};
+use crate::protocol::tunnel::{
+    bridge_encrypted_tcp_with_stats, BridgeTraffic, FramedPeerStream, LAN_DIRECT_PORT,
+};
 use anyhow::{bail, ensure, Context, Result};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::process::Command;
@@ -504,6 +507,320 @@ mod display_guard {
 
 use display_guard::DisplayResolutionGuard;
 
+mod console_spawn {
+    use anyhow::{bail, Context, Result};
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use std::path::Path;
+    use std::ptr::{null, null_mut};
+    use std::time::Duration;
+
+    type Handle = *mut c_void;
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        n_length: u32,
+        lp_security_descriptor: *mut c_void,
+        b_inherit_handle: i32,
+    }
+
+    #[repr(C)]
+    struct StartupInfoW {
+        cb: u32,
+        lp_reserved: *mut u16,
+        lp_desktop: *mut u16,
+        lp_title: *mut u16,
+        dw_x: u32,
+        dw_y: u32,
+        dw_x_size: u32,
+        dw_y_size: u32,
+        dw_x_count_chars: u32,
+        dw_y_count_chars: u32,
+        dw_fill_attribute: u32,
+        dw_flags: u32,
+        w_show_window: u16,
+        cb_reserved2: u16,
+        lp_reserved2: *mut u8,
+        h_std_input: Handle,
+        h_std_output: Handle,
+        h_std_error: Handle,
+    }
+
+    #[repr(C)]
+    struct ProcessInformation {
+        h_process: Handle,
+        h_thread: Handle,
+        dw_process_id: u32,
+        dw_thread_id: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> Handle;
+        fn GetCurrentProcessId() -> u32;
+        fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
+        fn WTSGetActiveConsoleSessionId() -> u32;
+        fn CreatePipe(
+            h_read_pipe: *mut Handle,
+            h_write_pipe: *mut Handle,
+            lp_pipe_attributes: *const SecurityAttributes,
+            n_size: u32,
+        ) -> i32;
+        fn SetHandleInformation(h_object: Handle, dw_mask: u32, dw_flags: u32) -> i32;
+        fn CloseHandle(h_object: Handle) -> i32;
+        fn WaitForSingleObject(h_handle: Handle, dw_milliseconds: u32) -> u32;
+        fn TerminateProcess(h_process: Handle, u_exit_code: u32) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(
+            process_handle: Handle,
+            desired_access: u32,
+            token_handle: *mut Handle,
+        ) -> i32;
+        fn DuplicateTokenEx(
+            h_existing_token: Handle,
+            dw_desired_access: u32,
+            lp_token_attributes: *const SecurityAttributes,
+            impersonation_level: i32,
+            token_type: i32,
+            ph_new_token: *mut Handle,
+        ) -> i32;
+        fn SetTokenInformation(
+            token_handle: Handle,
+            token_information_class: i32,
+            token_information: *const c_void,
+            token_information_length: u32,
+        ) -> i32;
+        fn CreateProcessAsUserW(
+            h_token: Handle,
+            lp_application_name: *const u16,
+            lp_command_line: *mut u16,
+            lp_process_attributes: *const SecurityAttributes,
+            lp_thread_attributes: *const SecurityAttributes,
+            b_inherit_handles: i32,
+            dw_creation_flags: u32,
+            lp_environment: *const c_void,
+            lp_current_directory: *const u16,
+            lp_startup_info: *const StartupInfoW,
+            lp_process_information: *mut ProcessInformation,
+        ) -> i32;
+    }
+
+    pub fn is_running_in_session_zero() -> bool {
+        let mut sid: u32 = 1;
+        unsafe {
+            if ProcessIdToSessionId(GetCurrentProcessId(), &mut sid) != 0 {
+                return sid == 0;
+            }
+        }
+        false
+    }
+
+    pub struct ConsoleProcess {
+        handle: usize,
+    }
+
+    impl Drop for ConsoleProcess {
+        fn drop(&mut self) {
+            if self.handle != 0 {
+                unsafe {
+                    if WaitForSingleObject(self.handle as Handle, 0) != 0 {
+                        TerminateProcess(self.handle as Handle, 1);
+                    }
+                    CloseHandle(self.handle as Handle);
+                }
+                self.handle = 0;
+            }
+        }
+    }
+
+    pub enum HostChild {
+        Local(tokio::process::Child),
+        Console(ConsoleProcess),
+    }
+
+    impl HostChild {
+        pub async fn kill_now(&mut self) {
+            match self {
+                HostChild::Local(c) => {
+                    let _ = c.kill().await;
+                }
+                HostChild::Console(p) => {
+                    let h = p.handle;
+                    p.handle = 0;
+                    if h != 0 {
+                        unsafe {
+                            TerminateProcess(h as Handle, 1);
+                            CloseHandle(h as Handle);
+                        }
+                    }
+                }
+            }
+        }
+
+        pub async fn graceful_stop(&mut self, wait: Duration) {
+            match self {
+                HostChild::Local(c) => {
+                    if tokio::time::timeout(wait, c.wait()).await.is_err() {
+                        let _ = c.kill().await;
+                    }
+                }
+                HostChild::Console(p) => {
+                    let h = p.handle;
+                    if h == 0 {
+                        return;
+                    }
+                    let ms = wait.as_millis().min(5000) as u32;
+                    let exited = tokio::task::spawn_blocking(move || unsafe {
+                        WaitForSingleObject(h as Handle, ms) == 0
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if !exited {
+                        unsafe {
+                            TerminateProcess(h as Handle, 1);
+                        }
+                    }
+                    p.handle = 0;
+                    unsafe {
+                        CloseHandle(h as Handle);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn spawn_in_console(
+        host_exe: &Path,
+        args: &[String],
+    ) -> Result<(HostChild, tokio::fs::File)> {
+        unsafe {
+            let console_sid = WTSGetActiveConsoleSessionId();
+            if console_sid == 0xFFFF_FFFF {
+                bail!("当前无活动的控制台会话");
+            }
+            let mut self_tok: Handle = null_mut();
+            const TOKEN_ALL_ACCESS: u32 = 0x000F_01FF;
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut self_tok) == 0 {
+                return Err(std::io::Error::last_os_error()).context("OpenProcessToken 失败");
+            }
+            let mut dup_tok: Handle = null_mut();
+            const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
+            let ok_dup = DuplicateTokenEx(
+                self_tok,
+                MAXIMUM_ALLOWED,
+                null(),
+                2, // SecurityIdentification
+                1, // TokenPrimary
+                &mut dup_tok,
+            );
+            CloseHandle(self_tok);
+            if ok_dup == 0 || dup_tok.is_null() {
+                return Err(std::io::Error::last_os_error()).context("DuplicateTokenEx 失败");
+            }
+            const TOKEN_SESSION_ID: i32 = 12;
+            let ok_sid = SetTokenInformation(
+                dup_tok,
+                TOKEN_SESSION_ID,
+                (&console_sid as *const u32).cast(),
+                4,
+            );
+            if ok_sid == 0 {
+                let err = std::io::Error::last_os_error();
+                CloseHandle(dup_tok);
+                return Err(err).context("SetTokenInformation(TokenSessionId) 失败");
+            }
+
+            let sa = SecurityAttributes {
+                n_length: std::mem::size_of::<SecurityAttributes>() as u32,
+                lp_security_descriptor: null_mut(),
+                b_inherit_handle: 1,
+            };
+            let mut read_pipe: Handle = null_mut();
+            let mut write_pipe: Handle = null_mut();
+            if CreatePipe(&mut read_pipe, &mut write_pipe, &sa, 0) == 0 {
+                let err = std::io::Error::last_os_error();
+                CloseHandle(dup_tok);
+                return Err(err).context("CreatePipe 失败");
+            }
+            const HANDLE_FLAG_INHERIT: u32 = 1;
+            SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+
+            let mut cmdline = format!("\"{}\"", host_exe.display());
+            for a in args {
+                cmdline.push(' ');
+                cmdline.push_str(a);
+            }
+            let mut cmd_wide: Vec<u16> = std::ffi::OsStr::new(&cmdline)
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
+            let mut desktop_wide: Vec<u16> = "winsta0\\default".encode_utf16().chain(Some(0)).collect();
+
+            let si = StartupInfoW {
+                cb: std::mem::size_of::<StartupInfoW>() as u32,
+                lp_reserved: null_mut(),
+                lp_desktop: desktop_wide.as_mut_ptr(),
+                lp_title: null_mut(),
+                dw_x: 0,
+                dw_y: 0,
+                dw_x_size: 0,
+                dw_y_size: 0,
+                dw_x_count_chars: 0,
+                dw_y_count_chars: 0,
+                dw_fill_attribute: 0,
+                dw_flags: 0x0000_0100 | 0x0000_0001, // STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW
+                w_show_window: 0,                    // SW_HIDE
+                cb_reserved2: 0,
+                lp_reserved2: null_mut(),
+                h_std_input: null_mut(),
+                h_std_output: write_pipe,
+                h_std_error: null_mut(),
+            };
+            let mut pi = ProcessInformation {
+                h_process: null_mut(),
+                h_thread: null_mut(),
+                dw_process_id: 0,
+                dw_thread_id: 0,
+            };
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
+            let ok_proc = CreateProcessAsUserW(
+                dup_tok,
+                null(),
+                cmd_wide.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                null(),
+                null(),
+                &si,
+                &mut pi,
+            );
+            CloseHandle(write_pipe);
+            CloseHandle(dup_tok);
+            if ok_proc == 0 {
+                let err = std::io::Error::last_os_error();
+                CloseHandle(read_pipe);
+                return Err(err).context("CreateProcessAsUserW 失败");
+            }
+            CloseHandle(pi.h_thread);
+            let std_file = std::fs::File::from_raw_handle(read_pipe);
+            let tokio_file = tokio::fs::File::from_std(std_file);
+            Ok((
+                HostChild::Console(ConsoleProcess {
+                    handle: pi.h_process as usize,
+                }),
+                tokio_file,
+            ))
+        }
+    }
+}
+
 pub async fn handle_session(
     mut stream: FramedPeerStream,
     hostname: &str,
@@ -521,12 +838,17 @@ pub async fn handle_session(
         bail!("缺少 QuickViewHost.exe");
     }
 
-    let (display_guard, active_dims, did_switch) =
-        DisplayResolutionGuard::acquire(requested_display, callbacks.on_log.clone());
-    let _display_guard = display_guard;
-    if did_switch {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    let in_session_zero = console_spawn::is_running_in_session_zero();
+    let (_display_guard, active_dims) = if !in_session_zero {
+        let (guard, dims, did_switch) =
+            DisplayResolutionGuard::acquire(requested_display, callbacks.on_log.clone());
+        if did_switch {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        (guard, dims)
+    } else {
+        (None, requested_display.map(|(w, h, _)| (w, h)))
+    };
 
     let disable_audio = (requested_bitrate_kbps & FLAG_DISABLE_AUDIO) != 0;
     let raw_kbps = requested_bitrate_kbps & 0x1FFF_FFFF;
@@ -542,42 +864,74 @@ pub async fn handle_session(
         (10000, "自动·中继")
     };
 
-    let mut cmd = Command::new(&host_exe);
-    cmd.args([
-        "--parent-pid",
-        &std::process::id().to_string(),
-        "--bitrate",
-        &bitrate.to_string(),
-    ]);
+    let mut args = vec![
+        "--parent-pid".to_string(),
+        std::process::id().to_string(),
+        "--bitrate".to_string(),
+        bitrate.to_string(),
+    ];
     if disable_audio {
-        cmd.arg("--no-audio");
+        args.push("--no-audio".to_string());
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .creation_flags(0x08000000);
+    if in_session_zero {
+        if let Some((w, h, dpi)) = requested_display {
+            args.push("--req-display".to_string());
+            if let Some(d) = dpi {
+                args.push(format!("{w}x{h}@{d}"));
+            } else {
+                args.push(format!("{w}x{h}"));
+            }
+        }
+    }
 
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("启动 QuickViewHost 失败: {}", host_exe.display()))?;
-    let stdout = child.stdout.take().context("无法读取 QuickViewHost 输出")?;
     let mut line = String::new();
-    let read_res = timeout(Duration::from_secs(12), BufReader::new(stdout).read_line(&mut line)).await;
-    let Ok(Ok(n)) = read_res else {
-        let _ = child.kill().await;
-        send_login_error(&mut stream, "Windows QuickView 采集启动超时").await?;
-        bail!("等待 QuickViewHost 就绪超时");
-    };
-    if n == 0 {
-        let _ = child.kill().await;
-        send_login_error(&mut stream, "Windows QuickView 采集进程提前退出").await?;
-        bail!("QuickViewHost 提前退出");
+    let mut child: console_spawn::HostChild;
+    if in_session_zero {
+        let (c, stdout) = console_spawn::spawn_in_console(&host_exe, &args)?;
+        child = c;
+        let read_res =
+            timeout(Duration::from_secs(12), BufReader::new(stdout).read_line(&mut line)).await;
+        let Ok(Ok(n)) = read_res else {
+            child.kill_now().await;
+            send_login_error(&mut stream, "Windows QuickView 采集启动超时").await?;
+            bail!("等待 QuickViewHost 就绪超时");
+        };
+        if n == 0 {
+            child.kill_now().await;
+            send_login_error(&mut stream, "Windows QuickView 采集进程提前退出").await?;
+            bail!("QuickViewHost 提前退出");
+        }
+    } else {
+        let mut cmd = Command::new(&host_exe);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .creation_flags(0x08000000);
+        let mut local_child = cmd
+            .spawn()
+            .with_context(|| format!("启动 QuickViewHost 失败: {}", host_exe.display()))?;
+        let stdout = local_child.stdout.take().context("无法读取 QuickViewHost 输出")?;
+        child = console_spawn::HostChild::Local(local_child);
+        let read_res =
+            timeout(Duration::from_secs(12), BufReader::new(stdout).read_line(&mut line)).await;
+        let Ok(Ok(n)) = read_res else {
+            child.kill_now().await;
+            send_login_error(&mut stream, "Windows QuickView 采集启动超时").await?;
+            bail!("等待 QuickViewHost 就绪超时");
+        };
+        if n == 0 {
+            child.kill_now().await;
+            send_login_error(&mut stream, "Windows QuickView 采集进程提前退出").await?;
+            bail!("QuickViewHost 提前退出");
+        }
     }
+
     let (local_port, token) = match parse_ready(&line) {
         Ok(pair) => pair,
         Err(e) => {
-            let _ = child.kill().await;
+            child.kill_now().await;
             send_login_error(&mut stream, "Windows QuickView 采集初始化失败").await?;
             return Err(e);
         }
@@ -622,7 +976,7 @@ pub async fn handle_session(
         sid,
         Some(HostSessionInfo {
             session_id: sid,
-            client_name: client_label,
+            client_name: client_label.clone(),
             port: bitrate,
             started_ts,
         }),
@@ -632,8 +986,34 @@ pub async fn handle_session(
         cb: callbacks.on_session_change.clone(),
     };
 
-    let res = bridge_encrypted_tcp(stream, local_tcp, cancel).await;
-    let _ = child.kill().await;
+    let traffic = Arc::new(BridgeTraffic::default());
+    let started_at = Instant::now();
+    let res = bridge_encrypted_tcp_with_stats(stream, local_tcp, cancel, Some(traffic.clone())).await;
+    child.graceful_stop(Duration::from_millis(1500)).await;
+
+    let dur_ms = started_at.elapsed().as_millis().max(1) as u64;
+    let tx_bytes = traffic.tx_bytes.load(std::sync::atomic::Ordering::Relaxed);
+    let rx_bytes = traffic.rx_bytes.load(std::sync::atomic::Ordering::Relaxed);
+    let avg_kbps = (tx_bytes.saturating_mul(8)) / dur_ms;
+    span.event(
+        "win_session_summary",
+        &[
+            ("duration_ms", dur_ms as i64),
+            ("tx_bytes", tx_bytes as i64),
+            ("rx_bytes", rx_bytes as i64),
+            ("avg_kbps", avg_kbps as i64),
+            ("lan", is_lan_direct as i64),
+            ("session0", in_session_zero as i64),
+        ],
+    );
+    let tx_mb = tx_bytes as f64 / (1024.0 * 1024.0);
+    (callbacks.on_log)(format!(
+        "「{}」会话结束：耗时 {}s · 发送 {:.1} MB · 平均 {:.2} Mbps",
+        client_label,
+        dur_ms / 1000,
+        tx_mb,
+        avg_kbps as f64 / 1000.0
+    ));
     res
 }
 

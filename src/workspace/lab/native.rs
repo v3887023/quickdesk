@@ -286,6 +286,19 @@ pub(super) fn mac_cursor(panel: isize, engine: u32, style: u8) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn quickview_sas(panel: isize, engine: u32) -> Result<()> {
+    ensure!(engine != 0, "QuickView 会话未就绪");
+    // SAFETY: 面板来自本会话，按 PID 和父窗口校验后仅投递 Ctrl+Alt+Del 指令。
+    unsafe {
+        let child = renderer(panel as HWND, engine).context("QuickView 画面已关闭")?;
+        ensure!(
+            PostMessageW(child, WM_APP + 0x474, 0, 0) != 0,
+            "无法发送 Ctrl+Alt+Del"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn check_renderers(panels: &[isize], engine: u32) -> Result<()> {
     // SAFETY: 面板来自当前会话。只读核实每个已声明屏幕的子窗口属于启动的渲染进程。
     for &panel in panels {

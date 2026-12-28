@@ -96,6 +96,12 @@ impl Lab {
             Request::Transfer { key, progress } => {
                 self.transfer_progress(&key, progress);
             }
+            Request::Stats { key, stats } => {
+                if let Some(session) = self.sessions.get_mut(&key) {
+                    session.stats = Some(stats);
+                    progress::publish_stats(&self.frames, session);
+                }
+            }
             Request::RefreshTheme => {
                 self.dark = dark();
                 self.broadcast()?;
@@ -122,6 +128,7 @@ impl Lab {
                 if let Some(s) = self.sessions.get_mut(&key) {
                     s.engine = 0;
                     s.transfers = Default::default();
+                    s.stats = None;
                     s.retry = Some((attempt, limit));
                     s.pending = false;
                     s.error = None;

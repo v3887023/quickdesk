@@ -124,6 +124,11 @@ LRESULT CALLBACK onMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     pointerStyle.selectStyle(hwnd, wp)) updatePointer(hwnd);
                 return 0;
             }
+            if (msg == workspace::sasMessage) {
+                if (workspace::owner && !lp && workspace::validPanel(viewParent) && hasImage && !stopping)
+                    transmit("SAS\n", 4);
+                return 0;
+            }
             if (msg == WM_GETDLGCODE)
                 return DLGC_WANTALLKEYS | DLGC_WANTARROWS | DLGC_WANTTAB;
             if (msg == WM_DPICHANGED_AFTERPARENT || msg == WM_DPICHANGED) {

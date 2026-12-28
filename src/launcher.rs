@@ -258,11 +258,14 @@ $trigger = New-ScheduledTaskTrigger -AtStartup
 $principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+Start-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent'
 "#,
             exe_str.replace('\'', "''")
         )
     } else {
         r#"
+Stop-ScheduledTask -TaskPath '\QuickDesk\' -TaskName 'QuickDeskHostAgent' -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -Filter "Name='quickdesk.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*--agent*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 schtasks.exe /Delete /F /TN "\QuickDesk\QuickDeskHostAgent" 2>$null
 "#
         .to_string()

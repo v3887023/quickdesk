@@ -28,6 +28,16 @@ pub fn tauri_active() -> bool {
     TAURI_ACTIVE.get().is_some()
 }
 
+#[cfg(all(windows, feature = "tauri-workspace"))]
+pub fn update_stats_for_key(key: &str, stats: QuickViewStats) {
+    if supports_recovery() {
+        let _ = send(Request::Stats {
+            key: key.to_string(),
+            stats,
+        });
+    }
+}
+
 pub fn has_views() -> bool {
     VIEWS.load(Ordering::Acquire) != 0
 }
@@ -88,11 +98,31 @@ pub(crate) enum Change {
     CancelTransfer(u64),
 }
 
+#[cfg(all(windows, feature = "tauri-workspace"))]
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct QuickViewStats {
+    pub route: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub lag_ms: f32,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_bps: u64,
+    pub gaps: u32,
+    pub path: String,
+}
+
 enum Request {
     #[cfg(all(windows, feature = "tauri-workspace"))]
     Transfer {
         key: String,
         progress: transfer::Progress,
+    },
+    #[cfg(all(windows, feature = "tauri-workspace"))]
+    Stats {
+        key: String,
+        stats: QuickViewStats,
     },
     RefreshTheme,
     #[cfg(all(windows, feature = "tauri-workspace"))]
@@ -295,6 +325,16 @@ impl SessionViews {
                 });
             }
         }
+    }
+
+    #[cfg(all(windows, feature = "tauri-workspace"))]
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    #[cfg(all(windows, feature = "tauri-workspace"))]
+    pub fn update_stats(&self, stats: QuickViewStats) {
+        update_stats_for_key(&self.key, stats);
     }
 
     pub async fn next_change(&mut self) -> Result<Option<Change>> {

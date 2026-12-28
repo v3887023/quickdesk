@@ -195,6 +195,23 @@
   pointer-events: none;
 }
 
+.lab-stats {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border-radius: 6px;
+  padding: 3px 8px;
+  margin-right: 6px;
+  white-space: nowrap;
+  pointer-events: auto;
+  user-select: none;
+}
+
+@media (max-width: 720px) {
+  .lab-stats { display: none; }
+}
+
 .lab-tools {
   flex-shrink: 0;
   display: flex;

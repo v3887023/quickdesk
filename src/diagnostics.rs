@@ -107,12 +107,25 @@ pub(crate) fn start(role: &'static str) {
     if std::env::var("QUICKDESK_DIAGNOSTICS").as_deref() == Ok("0") {
         return;
     }
-    let Some(base) = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("HOME")) else {
+    let folder = if cfg!(windows) && role == "agent" {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("logs")))
+    } else {
+        None
+    }
+    .or_else(|| {
+        std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(|base| {
+                std::path::PathBuf::from(base)
+                    .join(crate::edition::NAME)
+                    .join("logs")
+            })
+    });
+    let Some(folder) = folder else {
         return;
     };
-    let folder = std::path::PathBuf::from(base)
-        .join(crate::edition::NAME)
-        .join("logs");
     let (tx, rx) = mpsc::sync_channel(512);
     if std::thread::Builder::new()
         .name("diagnostics".into())

@@ -16,6 +16,19 @@ pub(super) fn publish(frames: &[Frame], session: &Session) {
     }
 }
 
+pub(super) fn publish_stats(frames: &[Frame], session: &Session) {
+    let Some(stats) = &session.stats else { return };
+    for frame in frames {
+        let index = frame.tabs.active;
+        if frame.loaded && session.screens.contains(&index) {
+            let detail = json!({ "index": index, "stats": stats });
+            let _ = frame.web.eval(format!(
+                "window.dispatchEvent(new CustomEvent('quickdesk-stats',{{detail:{detail}}}))"
+            ));
+        }
+    }
+}
+
 impl Lab {
     pub(super) fn transfer_progress(&mut self, key: &str, progress: Progress) {
         if let Some(session) = self.sessions.get_mut(key) {

@@ -90,6 +90,48 @@ pub fn start_host_impl(app: &AppHandle, backend: &Arc<AppBackend>) -> Result<(),
     };
 
     #[cfg(windows)]
+    if !crate::edition::DEV && crate::agent::query_system_agent("status").is_some() {
+        let _ = crate::agent::query_system_agent("start");
+        let app_poll = app.clone();
+        let back_poll = backend.clone();
+        let poll_cancel = cancel.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                tokio::select! {
+                    _ = poll_cancel.cancelled() => break,
+                    _ = ticker.tick() => {
+                        let resp = tokio::task::spawn_blocking(|| crate::agent::query_system_agent("status"))
+                            .await
+                            .ok()
+                            .flatten();
+                        if let Some(v) = resp {
+                            let online = v.get("online").and_then(|b| b.as_bool()).unwrap_or(false);
+                            let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                            let logs: Vec<String> = v
+                                .get("logs")
+                                .and_then(|a| serde_json::from_value(a.clone()).ok())
+                                .unwrap_or_default();
+                            let sessions = v
+                                .get("sessions")
+                                .and_then(|a| serde_json::from_value(a.clone()).ok())
+                                .unwrap_or_default();
+                            back_poll.host_online.store(online, Ordering::SeqCst);
+                            if !status.is_empty() {
+                                *back_poll.host_status.lock().unwrap() = status;
+                            }
+                            *back_poll.host_logs.lock().unwrap() = logs;
+                            *back_poll.active_host_sessions.lock().unwrap() = sessions;
+                            emit_state_and_tray(&app_poll, &back_poll);
+                        }
+                    }
+                }
+            }
+        });
+        return Ok(());
+    }
+
+    #[cfg(windows)]
     if !crate::edition::DEV {
         let lan_shared = host_rt.clone();
         let lan_cancel = cancel.clone();
@@ -120,6 +162,10 @@ pub fn stop_host_impl(app: &AppHandle, backend: &AppBackend, persist_disabled: b
     backend.host_online.store(false, Ordering::SeqCst);
     *backend.host_status.lock().unwrap() = "已停止".to_string();
     if persist_disabled {
+        #[cfg(windows)]
+        if !crate::edition::DEV {
+            let _ = crate::agent::query_system_agent("stop");
+        }
         let mut g = backend.config.lock().unwrap();
         g.host.enabled = false;
         let _ = save_config(&g);
@@ -149,6 +195,30 @@ pub fn generate_pair_code(
     };
     if has_server && backend.host_cancel.lock().unwrap().is_none() {
         let _ = start_host_impl(&app, &backend);
+    }
+    #[cfg(windows)]
+    if !crate::edition::DEV {
+        if let Some(v) = crate::agent::query_system_agent("pair_code") {
+            if let (Some(code), Some(token), Some(remaining_secs)) = (
+                v.get("code").and_then(|x| x.as_str()),
+                v.get("token").and_then(|x| x.as_str()),
+                v.get("remaining_secs").and_then(|x| x.as_u64()),
+            ) {
+                backend.host_runtime.lock().unwrap().active_pair_code =
+                    Some(crate::protocol::host::ActivePairingCode {
+                        code: code.to_string(),
+                        expires_at: std::time::Instant::now()
+                            + std::time::Duration::from_secs(remaining_secs),
+                    });
+                let info = PairCodeInfo {
+                    token: token.to_string(),
+                    code: code.to_string(),
+                    remaining_secs,
+                };
+                emit_state_and_tray(&app, &backend);
+                return Ok(info);
+            }
+        }
     }
     let code = backend
         .host_runtime
@@ -184,6 +254,10 @@ pub fn remove_trusted_client(
         .unwrap()
         .trusted_clients
         .retain(|c| c.public_key != public_key);
+    #[cfg(windows)]
+    if !crate::edition::DEV {
+        let _ = crate::agent::query_system_agent("reload");
+    }
     emit_state_and_tray(&app, &backend);
     Ok(())
 }
@@ -195,11 +269,30 @@ pub async fn install_host_autostart(
     install: bool,
 ) -> Result<String, String> {
     crate::edition::require_standard()?;
-    let msg = tokio::task::spawn_blocking(move || install_windows_agent_autostart(install))
+    let was_running = backend.host_cancel.lock().unwrap().is_some()
+        || backend.config.lock().unwrap().host.enabled;
+    if install {
+        stop_host_impl(&app, &backend, false);
+    }
+    let res = tokio::task::spawn_blocking(move || install_windows_agent_autostart(install))
         .await
-        .map_err(|e| format!("{}", e))?
         .map_err(|e| format!("{}", e))?;
+    let msg = match res {
+        Ok(m) => m,
+        Err(e) => {
+            if install && was_running {
+                let _ = start_host_impl(&app, &backend);
+            }
+            return Err(format!("{}", e));
+        }
+    };
     backend.refresh_system_flags();
+    if install {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let _ = start_host_impl(&app, &backend);
+    } else if was_running {
+        let _ = start_host_impl(&app, &backend);
+    }
     emit_state_and_tray(&app, &backend);
     Ok(msg)
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AppWindow, ArrowRight, Check, Maximize, Minimize, Minus, MonitorCog, Monitor, MousePointer2, Power, Square, X } from "lucide-react";
+import { AppWindow, ArrowRight, Check, KeyRound, Maximize, Minimize, Minus, MonitorCog, Monitor, MousePointer2, Power, Square, X } from "lucide-react";
 import { isDevInstance } from "../api";
 import { useWorkspace, useCutout, type Props, type WorkspaceTab } from "./bridge";
 import { DisplaySettings } from "./DisplaySettings";
@@ -21,6 +21,19 @@ function NewTab({ send, state }: Props) {
 
 const cursorLabels = ["Mac 指针", "大号 Mac 指针", "Windows 箭头"];
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)}KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)}GB`;
+}
+
+function formatRate(bps: number): string {
+  if (bps < 1024) return `${bps}B/s`;
+  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(0)}KB/s`;
+  return `${(bps / (1024 * 1024)).toFixed(1)}MB/s`;
+}
+
 function TabMenu({ state, send, anchor, tab }: Props & { anchor: Anchor; tab: WorkspaceTab }) {
   const { index, start, device } = tab;
   const label = start ? "新标签页" : device;
@@ -38,6 +51,9 @@ function TabMenu({ state, send, anchor, tab }: Props & { anchor: Anchor; tab: Wo
           </button>;
         })}
         <div className="dropdown-sep" />
+        {!tab.isMac && <button className="dropdown-item" disabled={!!state.retry} onClick={() => send("sendSas", { index })}>
+          <KeyRound size={15} />发送 Ctrl+Alt+Del
+        </button>}
       </> :
       <button className="dropdown-item" autoFocus disabled={!state.layout || !!state.retry} onClick={() => send("settings", { index })}><MonitorCog size={15} />显示设置</button>}
     {state.tabs.length > 1 && <button className="dropdown-item" onClick={() => send("detach", { index })}><AppWindow size={15} />移至新窗口</button>}
@@ -99,6 +115,14 @@ export function Workspace() {
             isDevInstance && <span className="lab-badge">DEV</span>}
         </div>
         {tab && !tab.start && !tab.quickView && !state.retry && <TransferStrip state={state} send={send} />}
+        {tab?.quickView && !state.retry && state.stats && state.stats.width > 0 && (
+          <div
+            className="lab-stats tabular"
+            title={`路径: ${state.stats.path || "H.264"} · 解码延迟: ${state.stats.lag_ms.toFixed(1)}ms · 丢帧: ${state.stats.gaps} · 上行: ${formatBytes(state.stats.tx_bytes)}`}
+          >
+            {state.stats.route} · {state.stats.width}×{state.stats.height} · {Math.round(state.stats.fps)}fps · ↓{formatBytes(state.stats.rx_bytes)} · {formatRate(state.stats.rx_bps)}
+          </div>
+        )}
         <div className="lab-tools">
           {tab?.quickView ?
             <button title="指针样式" aria-label="指针样式" aria-haspopup="menu" disabled={!!state.retry}
