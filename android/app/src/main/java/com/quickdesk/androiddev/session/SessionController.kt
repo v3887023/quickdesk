@@ -47,6 +47,8 @@ internal class SessionController(
     private var carriedRxBytes = 0L
     private var carriedTxBytes = 0L
     private var appInBackground = false
+    private var quickLoginPromptShown = false
+    private var quickUnlockToken = 0
     var inSession: Boolean = false
         private set
 
@@ -77,6 +79,13 @@ internal class SessionController(
                 hud.updateStatus(state, fps, decodeMs, rx, tx, bps)
                 desktop.updateConnectingText(state)
                 desktop.syncState()
+                if (activeParams?.protocol == DeviceEntry.PROTO_QUICKVIEW &&
+                    !quickLoginPromptShown &&
+                    RdpBridge.hasFirstFrame()
+                ) {
+                    quickLoginPromptShown = true
+                    hud.showQuickLoginBanner(true)
+                }
                 if (autoSyncClipboard) {
                     val remoteText = RdpBridge.clipboardTake()
                     if (!remoteText.isNullOrEmpty() &&
@@ -148,6 +157,7 @@ internal class SessionController(
         lastRemoteClipboardPulled = null
         carriedRxBytes = 0L
         carriedTxBytes = 0L
+        quickLoginPromptShown = false
         inSession = true
         desktop.sessionActive = true
         desktop.visibility = View.VISIBLE
@@ -176,6 +186,7 @@ internal class SessionController(
         lastRemoteClipboardPulled = null
         carriedRxBytes = 0L
         carriedTxBytes = 0L
+        quickLoginPromptShown = false
         inSession = true
         desktop.sessionActive = true
         desktop.visibility = View.VISIBLE
@@ -188,6 +199,8 @@ internal class SessionController(
     fun stop(message: String) {
         saveActiveThumbnail()
         ui.removeCallbacks(retryRunnable)
+        quickUnlockToken += 1
+        quickLoginPromptShown = false
         inSession = false
         reconnecting = false
         retryIndex = 0
@@ -224,6 +237,49 @@ internal class SessionController(
 
     fun cancelReconnect() {
         stop("已取消重连")
+    }
+
+    fun quickUnlock(password: String, isMac: Boolean) {
+        if (!inSession || password.isEmpty()) return
+        quickUnlockToken += 1
+        val token = quickUnlockToken
+        hud.showQuickLoginBanner(false)
+        Toast.makeText(context, "正在一键输入密码登录…", Toast.LENGTH_SHORT).show()
+
+        fun runStep(delayMs: Long, block: () -> Unit) {
+            ui.postDelayed({
+                if (inSession && quickUnlockToken == token) {
+                    block()
+                }
+            }, delayMs)
+        }
+
+        if (isMac) {
+            runStep(0L) {
+                RdpBridge.key(0x01, true)
+                RdpBridge.key(0x01, false)
+            }
+            runStep(400L) { RdpBridge.text(password) }
+            runStep(520L) {
+                RdpBridge.key(0x1C, true)
+                RdpBridge.key(0x1C, false)
+            }
+        } else {
+            runStep(0L) {
+                RdpBridge.key(0x39, true)
+                RdpBridge.key(0x39, false)
+            }
+            runStep(550L) { RdpBridge.shortcut(0x1D, 0x1E) }
+            runStep(620L) {
+                RdpBridge.key(0x0E, true)
+                RdpBridge.key(0x0E, false)
+            }
+            runStep(700L) { RdpBridge.text(password) }
+            runStep(820L) {
+                RdpBridge.key(0x1C, true)
+                RdpBridge.key(0x1C, false)
+            }
+        }
     }
 
     fun sendClipboardToRemote() {

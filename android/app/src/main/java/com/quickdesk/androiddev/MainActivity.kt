@@ -132,7 +132,8 @@ class MainActivity : AppCompatActivity() {
             },
             onCancelReconnect = { session.cancelReconnect() },
             onSetQuickViewBitrate = { kbps -> RdpBridge.setQuickViewBitrate(kbps) },
-            onSendSas = { RdpBridge.sendSas() }
+            onSendSas = { RdpBridge.sendSas() },
+            onQuickLogin = { handleQuickLogin() }
         )
         desktop.onDesktopSizeChanged = { w, h -> hud.updateActualResolution(w, h) }
 
@@ -600,6 +601,23 @@ class MainActivity : AppCompatActivity() {
         }
         homeView.visibility = View.GONE
         setImmersiveSystemBars(true)
+    }
+
+    private fun handleQuickLogin() {
+        val dev = activeDevice ?: return
+        val isMac = dev.os == DeviceEntry.OS_MACOS
+        if (dev.password.isNotEmpty()) {
+            session.quickUnlock(dev.password, isMac)
+            return
+        }
+        HomeDialogs.showQuickUnlockPasswordDialog(this, metrics, currentTheme, dev.name, isMac) { password, remember ->
+            if (remember) {
+                devices = DeviceStore.updateCredentials(this, dev.id, dev.name, dev.username, password)
+                activeDevice = devices.firstOrNull { it.id == dev.id } ?: dev.copy(password = password)
+                homeView.updateDevices(devices, onlineStates)
+            }
+            session.quickUnlock(password, isMac)
+        }
     }
 
     @Suppress("DEPRECATION")

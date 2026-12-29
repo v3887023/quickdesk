@@ -11,12 +11,14 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.quickdesk.androiddev.hud.UiMetrics
 import com.quickdesk.androiddev.session.DeviceEntry
 import com.quickdesk.androiddev.session.DeviceStore
@@ -453,6 +455,64 @@ internal object HomeDialogs {
                 foot.addView(makePrimBtn(context, metrics, theme, "保存") {
                     dialog.dismiss()
                     onSave(nameEdit.text.toString(), userEdit.text.toString(), passEdit.text.toString())
+                }, LinearLayout.LayoutParams(-2, metrics.dp(34f)).apply { marginStart = metrics.dp(8f) })
+            }
+        ).show()
+    }
+
+    fun showQuickUnlockPasswordDialog(
+        context: Context,
+        metrics: UiMetrics,
+        theme: QdTheme,
+        deviceName: String,
+        isMac: Boolean,
+        onConfirm: (password: String, remember: Boolean) -> Unit
+    ) {
+        lateinit var passEdit: EditText
+        lateinit var rememberCheck: CheckBox
+        val targetLabel = if (isMac) "Mac 锁屏密码" else "Windows 锁屏密码"
+        buildModal(
+            context = context,
+            metrics = metrics,
+            theme = theme,
+            title = "输入登录密码",
+            buildBody = { _, body ->
+                body.addView(TextView(context).apply {
+                    text = "用于「$deviceName」锁屏一键输入登录（$targetLabel）"
+                    textSize = 13f
+                    setTextColor(theme.textSecondary)
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = metrics.dp(10f) })
+                passEdit = modalField(
+                    context,
+                    body,
+                    metrics,
+                    theme,
+                    targetLabel,
+                    "请输入密码",
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                    isLast = true
+                )
+                rememberCheck = CheckBox(context).apply {
+                    text = "记住密码（加密保存在本机）"
+                    isChecked = true
+                    textSize = 13f
+                    setTextColor(theme.textSecondary)
+                }
+                body.addView(rememberCheck, LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = metrics.dp(10f)
+                })
+            },
+            buildFooter = { dialog, foot ->
+                foot.addView(makeSecBtn(context, metrics, theme, "取消") { dialog.dismiss() })
+                foot.addView(makePrimBtn(context, metrics, theme, "立即登录") {
+                    val pwd = passEdit.text.toString()
+                    if (pwd.isEmpty()) {
+                        Toast.makeText(context, "请输入密码", Toast.LENGTH_SHORT).show()
+                        return@makePrimBtn
+                    }
+                    val remember = rememberCheck.isChecked
+                    dialog.dismiss()
+                    onConfirm(pwd, remember)
                 }, LinearLayout.LayoutParams(-2, metrics.dp(34f)).apply { marginStart = metrics.dp(8f) })
             }
         ).show()

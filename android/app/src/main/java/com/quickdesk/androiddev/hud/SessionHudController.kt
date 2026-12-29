@@ -32,7 +32,8 @@ internal class SessionHudController(
     onResetDeviceDisplayPrefs: () -> Unit,
     onCancelReconnect: () -> Unit,
     onSetQuickViewBitrate: (kbps: Int) -> Unit,
-    onSendSas: () -> Unit
+    onSendSas: () -> Unit,
+    onQuickLogin: () -> Unit
 ) {
     private val metrics = UiMetrics(context)
     private val overlayRoot = FrameLayout(context).apply {
@@ -44,6 +45,8 @@ internal class SessionHudController(
     private val readonlyBadge: TextView
     private val reconnectBanner: LinearLayout
     private val reconnectText: TextView
+    private val quickLoginBanner: LinearLayout
+    private val hideQuickLoginRunnable = Runnable { showQuickLoginBanner(false) }
     private val floatingBall: FrameLayout
     private val vmouseMini: FrameLayout
     private val virtualMouseView: VirtualMouseView
@@ -117,6 +120,30 @@ internal class SessionHudController(
             FrameLayout.LayoutParams(-2, -2).apply {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 topMargin = metrics.dp(44f)
+            }
+        )
+
+        quickLoginBanner = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(metrics.dp(8f), metrics.dp(6f), metrics.dp(8f), metrics.dp(6f))
+            background = metrics.pillDrawable(0xD8141820.toInt(), 0x553B82F6)
+            visibility = View.GONE
+        }
+        val quickLoginBtn = metrics.makeChipButton(context, "一键登录", true) {
+            showQuickLoginBanner(false)
+            onQuickLogin()
+        }
+        val dismissQuickLoginBtn = metrics.makeChipButton(context, "×", false) {
+            showQuickLoginBanner(false)
+        }
+        quickLoginBanner.addView(quickLoginBtn)
+        quickLoginBanner.addView(dismissQuickLoginBtn.withStartMargin(metrics.dp(6f)))
+        overlayRoot.addView(
+            quickLoginBanner,
+            FrameLayout.LayoutParams(-2, -2).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                topMargin = metrics.dp(14f)
             }
         )
 
@@ -256,7 +283,8 @@ internal class SessionHudController(
             onResetDeviceDisplayPrefs = onResetDeviceDisplayPrefs,
             onShortcut = { first, second -> RdpBridge.shortcut(first, second) },
             onSetQuickViewBitrate = onSetQuickViewBitrate,
-            onSendSas = onSendSas
+            onSendSas = onSendSas,
+            onQuickLogin = onQuickLogin
         ).apply { visibility = View.GONE }
 
         overlayRoot.addView(
@@ -281,6 +309,7 @@ internal class SessionHudController(
             readonlyBadge.visibility = View.GONE
             rightDrawer.setReadOnlyActive(false)
             showReconnectBanner(null)
+            showQuickLoginBanner(false)
         }
     }
 
@@ -317,6 +346,14 @@ internal class SessionHudController(
         } else {
             reconnectText.text = message
             reconnectBanner.visibility = View.VISIBLE
+        }
+    }
+
+    fun showQuickLoginBanner(show: Boolean) {
+        overlayRoot.removeCallbacks(hideQuickLoginRunnable)
+        quickLoginBanner.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) {
+            overlayRoot.postDelayed(hideQuickLoginRunnable, 15_000L)
         }
     }
 

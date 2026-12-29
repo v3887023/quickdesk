@@ -34,7 +34,8 @@ internal class RightDrawerView(
     private val onResetDeviceDisplayPrefs: () -> Unit,
     private val onShortcut: (first: Int, second: Int) -> Unit,
     private val onSetQuickViewBitrate: (kbps: Int) -> Unit,
-    private val onSendSas: () -> Unit
+    private val onSendSas: () -> Unit,
+    private val onQuickLogin: () -> Unit
 ) : LinearLayout(context) {
 
     private val statusChip: TextView
@@ -45,6 +46,7 @@ internal class RightDrawerView(
     private val autoClipBtn: TextView
     private val quickViewCard: LinearLayout
     private val qvBitrateButtons = mutableListOf<Pair<Int, TextView>>()
+    private val quickLoginBtn: TextView
     private val sasBtn: TextView
     private val displaySummaryText: TextView
     private val cardPanel: LinearLayout
@@ -248,11 +250,21 @@ internal class RightDrawerView(
         }
         quickViewCard.addView(brRow1, LayoutParams(-1, -2))
         quickViewCard.addView(brRow2, LayoutParams(-1, -2))
-        sasBtn = metrics.makeChipButton(context, "发送 Ctrl + Alt + Del", false) {
+        val actionRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            setPadding(0, metrics.dp(8f), 0, 0)
+        }
+        quickLoginBtn = metrics.makeChipButton(context, "一键登录", true) {
+            onClose()
+            onQuickLogin()
+        }
+        sasBtn = metrics.makeChipButton(context, "Ctrl + Alt + Del", false) {
             onSendSas()
             onClose()
         }
-        quickViewCard.addView(sasBtn, LayoutParams(-2, -2).apply { topMargin = metrics.dp(8f) })
+        actionRow.addView(quickLoginBtn)
+        actionRow.addView(sasBtn.withStartMargin(metrics.dp(6f)))
+        quickViewCard.addView(actionRow, LayoutParams(-1, -2))
         cardPanel.addView(quickViewCard, LayoutParams(-1, -2).apply { topMargin = metrics.dp(10f) })
 
         // Secondary Display & Sound settings entry
