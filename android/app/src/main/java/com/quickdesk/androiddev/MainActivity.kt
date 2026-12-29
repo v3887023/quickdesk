@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
@@ -161,6 +162,7 @@ class MainActivity : AppCompatActivity() {
             homeView.visibility = View.VISIBLE
             homeView.syncLayoutForConfig()
             ViewCompat.requestApplyInsets(root)
+            root.post { dispatchHomeInsets(null) }
             setImmersiveSystemBars(false)
             devices = runCatching { DeviceStore.loadAll(this) }.getOrDefault(devices)
             homeView.updateDevices(devices, onlineStates)
@@ -253,23 +255,10 @@ class MainActivity : AppCompatActivity() {
         )
         root.addView(homeView, FrameLayout.LayoutParams(-1, -1))
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
-            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            val safeLeft = maxOf(sys.left, cutout.left)
-            val safeTop = maxOf(sys.top, cutout.top)
-            val safeRight = maxOf(sys.right, cutout.right)
-            val safeBottom = maxOf(sys.bottom, cutout.bottom)
-            if (session.inSession) {
-                homeView.setPadding(0, 0, 0, 0)
-                hud.onImeInsetChanged(imeBottom)
-            } else {
-                hud.onImeInsetChanged(0)
-                homeView.setPadding(0, 0, 0, 0)
-                homeView.applySystemInsets(safeLeft, safeTop, safeRight, safeBottom, imeBottom)
-            }
+            dispatchHomeInsets(insets)
             insets
         }
+        root.post { dispatchHomeInsets(null) }
         setImmersiveSystemBars(false)
 
         devices = runCatching { DeviceStore.loadAll(this) }.getOrDefault(emptyList())
@@ -727,6 +716,78 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(root)
     }
 
+    @Suppress("DEPRECATION")
+    private fun dispatchHomeInsets(rawInsets: WindowInsetsCompat?) {
+        val insets = rawInsets ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsCompat.toWindowInsetsCompat(windowManager.currentWindowMetrics.windowInsets, root)
+        } else {
+            ViewCompat.getRootWindowInsets(window.decorView)
+        } ?: return
+
+        val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+        val cutoutType = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.displayCutout())
+        val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+
+        val dc1 = insets.displayCutout
+        val dc2 = window.decorView.rootWindowInsets?.displayCutout
+        val dc3 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            windowManager.currentWindowMetrics.windowInsets.displayCutout
+        } else {
+            null
+        }
+        val dc4 = if (dc1 == null && dc2 == null && dc3 == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.cutout
+            } else {
+                windowManager.defaultDisplay?.cutout
+            }
+        } else {
+            null
+        }
+
+        val safeLeft = maxOf(
+            sys.left,
+            cutoutType.left,
+            dc1?.safeInsetLeft ?: 0,
+            dc2?.safeInsetLeft ?: 0,
+            dc3?.safeInsetLeft ?: 0,
+            dc4?.safeInsetLeft ?: 0
+        )
+        val safeTop = maxOf(
+            sys.top,
+            cutoutType.top,
+            dc1?.safeInsetTop ?: 0,
+            dc2?.safeInsetTop ?: 0,
+            dc3?.safeInsetTop ?: 0,
+            dc4?.safeInsetTop ?: 0
+        )
+        val safeRight = maxOf(
+            sys.right,
+            cutoutType.right,
+            dc1?.safeInsetRight ?: 0,
+            dc2?.safeInsetRight ?: 0,
+            dc3?.safeInsetRight ?: 0,
+            dc4?.safeInsetRight ?: 0
+        )
+        val safeBottom = maxOf(
+            sys.bottom,
+            cutoutType.bottom,
+            dc1?.safeInsetBottom ?: 0,
+            dc2?.safeInsetBottom ?: 0,
+            dc3?.safeInsetBottom ?: 0,
+            dc4?.safeInsetBottom ?: 0
+        )
+
+        if (session.inSession) {
+            homeView.setPadding(0, 0, 0, 0)
+            hud.onImeInsetChanged(imeBottom)
+        } else {
+            hud.onImeInsetChanged(0)
+            homeView.setPadding(0, 0, 0, 0)
+            homeView.applySystemInsets(safeLeft, safeTop, safeRight, safeBottom, imeBottom)
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         homeView.syncLayoutForConfig()
@@ -734,6 +795,7 @@ class MainActivity : AppCompatActivity() {
             desktop.post { desktop.checkDisplaySpec() }
         } else {
             setImmersiveSystemBars(false)
+            root.post { dispatchHomeInsets(null) }
         }
     }
 
