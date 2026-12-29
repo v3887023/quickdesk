@@ -625,6 +625,9 @@ public:
         if (x_.XDamageQueryExtension && x_.XDamageCreate && x_.XDamageSubtract &&
             x_.XDamageQueryExtension(dpy_, &damageEventBase_, &errBase)) {
             damage_ = x_.XDamageCreate(dpy_, root_, XDamageReportNonEmpty);
+            if (damage_) {
+                x_.XDamageSubtract(dpy_, damage_, 0, 0);
+            }
         }
         x_.XSync(dpy_, 0);
         return true;
@@ -912,6 +915,7 @@ public:
     std::atomic<bool> capturePaused{false};
     std::atomic<bool> forceKeyframe{false};
     std::atomic<int> requestedBitrateKbps{-1};
+    std::atomic<uint64_t> lastInputUs{0};
 
     LinuxInput(X11Api &x, int w, int h) : x_(x), width_(w), height_(h) {}
     ~LinuxInput() { close(); }
@@ -993,14 +997,18 @@ public:
         if (!dpy_ || !line) return;
         int a = 0, b = 0;
         if (sscanf(line, "m %d %d", &a, &b) == 2 && a >= 0 && b >= 0 && a < width_ && b < height_) {
+            lastInputUs.store(nowUs(), std::memory_order_relaxed);
             x_.XTestFakeMotionEvent(dpy_, -1, a, b, 0);
             x_.XFlush(dpy_);
         } else if (sscanf(line, "b %d %d", &a, &b) == 2) {
+            lastInputUs.store(nowUs(), std::memory_order_relaxed);
             sendButton(a, b != 0);
         } else if (sscanf(line, "k %d %d", &a, &b) == 2 || sscanf(line, "K %d %d", &a, &b) == 2) {
+            lastInputUs.store(nowUs(), std::memory_order_relaxed);
             sendKeyVk(a, b != 0);
         } else if (sscanf(line, "w %d", &a) == 1) {
             if (a == 0) return;
+            lastInputUs.store(nowUs(), std::memory_order_relaxed);
             unsigned int btn = (a > 0) ? 4 : 5;
             int ticks = std::clamp(std::abs(a), 1, 8);
             for (int i = 0; i < ticks; ++i) {
@@ -1010,6 +1018,7 @@ public:
             x_.XFlush(dpy_);
         } else if (sscanf(line, "h %d", &a) == 1) {
             if (a == 0) return;
+            lastInputUs.store(nowUs(), std::memory_order_relaxed);
             unsigned int btn = (a > 0) ? 7 : 6;
             int ticks = std::clamp(std::abs(a), 1, 8);
             for (int i = 0; i < ticks; ++i) {
@@ -1018,6 +1027,7 @@ public:
             }
             x_.XFlush(dpy_);
         } else if (line[0] == 't' && line[1] == ' ') {
+            lastInputUs.store(nowUs(), std::memory_order_relaxed);
             injectAsciiOrText(line + 2);
         } else if (line[0] == 'C' && line[1] == ' ') {
             auto utf8 = decodeBase64(line + 2);
@@ -1222,11 +1232,16 @@ int main(int argc, char **argv) {
     });
 
     uint32_t seq = 0;
-    uint64_t lastEncodeUs = 0;
+    uint64_t lastTickUs = 0;
+    uint64_t lastChangeUs = 0;
     uint64_t lastCursorUs = 0;
     int lastBitrate = bitrateKbps;
-    static constexpr uint64_t kMinFrameIntervalUs = 16667;
-    static constexpr uint64_t kIdleRefreshUs = 250000;
+    static constexpr uint64_t kActiveIntervalUs = 16667;
+    static constexpr uint64_t kIdleIntervalUs = 50000;
+    static constexpr uint64_t kActiveWindowUs = 1500000;
+    const size_t rowBytes = size_t(capturer.width()) * 4;
+    std::vector<uint8_t> prevFrame(rowBytes * size_t(capturer.height()));
+    bool hasPrevFrame = false;
     std::vector<uint8_t> fallbackBuf;
     std::vector<uint8_t> annexB;
 
@@ -1249,12 +1264,24 @@ int main(int argc, char **argv) {
             usleep(50000);
             continue;
         }
-        uint64_t now = nowUs();
-        if (lastEncodeUs && now - lastEncodeUs < kMinFrameIntervalUs) {
-            uint64_t rem = kMinFrameIntervalUs - (now - lastEncodeUs);
-            usleep(useconds_t(std::min<uint64_t>(rem, 16000)));
-            continue;
+
+        if (lastTickUs > 0) {
+            uint64_t now = nowUs();
+            bool isActive = (now - lastChangeUs < kActiveWindowUs) ||
+                            (now - input.lastInputUs.load(std::memory_order_relaxed) < kActiveWindowUs);
+            uint64_t intervalUs = isActive ? kActiveIntervalUs : kIdleIntervalUs;
+            uint64_t nextTickUs = lastTickUs + intervalUs;
+            while (!g_stopping.load(std::memory_order_relaxed)) {
+                now = nowUs();
+                if (now >= nextTickUs) break;
+                if (input.forceKeyframe.load(std::memory_order_relaxed) || capturer.pollDirty()) break;
+                uint64_t rem = nextTickUs - now;
+                usleep(useconds_t(std::min<uint64_t>(rem, 4000)));
+            }
+            if (g_stopping.load(std::memory_order_relaxed)) break;
         }
+
+        uint64_t now = nowUs();
         if (now - lastCursorUs >= 50000) {
             lastCursorUs = now;
             if (capturer.captureCursorQvc1(lastCursorSerial, cursorQvc1)) {
@@ -1262,23 +1289,43 @@ int main(int argc, char **argv) {
             }
         }
 
-        bool dirty = capturer.pollDirty();
-        bool forceIdr = (seq == 0) || input.forceKeyframe.exchange(false, std::memory_order_relaxed);
-        bool idleRefresh = (lastEncodeUs == 0) || (now - lastEncodeUs >= kIdleRefreshUs);
-        if (dirty || forceIdr || idleRefresh) {
-            const uint8_t *bgra = nullptr;
-            int stride = 0;
-            if (!capturer.grab(fallbackBuf, bgra, stride)) {
-                usleep(16000);
-                continue;
+        capturer.pollDirty();
+        const uint8_t *bgra = nullptr;
+        int stride = 0;
+        if (!capturer.grab(fallbackBuf, bgra, stride)) {
+            lastTickUs = nowUs();
+            usleep(16000);
+            continue;
+        }
+
+        bool changed = !hasPrevFrame;
+        if (!changed) {
+            for (int y = 0; y < capturer.height(); ++y) {
+                if (std::memcmp(bgra + size_t(y) * size_t(stride),
+                                prevFrame.data() + size_t(y) * rowBytes,
+                                rowBytes) != 0) {
+                    changed = true;
+                    break;
+                }
             }
+        }
+
+        bool forceIdr = (seq == 0) || input.forceKeyframe.exchange(false, std::memory_order_relaxed);
+        if (changed || forceIdr) {
+            for (int y = 0; y < capturer.height(); ++y) {
+                std::memcpy(prevFrame.data() + size_t(y) * rowBytes,
+                            bgra + size_t(y) * size_t(stride),
+                            rowBytes);
+            }
+            hasPrevFrame = true;
             uint64_t ts = nowUs();
             if (encoder.encodeBgra(bgra, stride, forceIdr, annexB)) {
-                lastEncodeUs = ts;
+                lastChangeUs = ts;
                 ++seq;
                 if (!sendFramed(0, seq, ts, annexB.data(), annexB.size())) break;
             }
         }
+        lastTickUs = nowUs();
     }
 
     g_stopping.store(true, std::memory_order_relaxed);
