@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
     private let workspace = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 520, height: 440),
+        contentRect: NSRect(x: 0, y: 0, width: 520, height: 485),
         styleMask: [.titled, .closable, .miniaturizable],
         backing: .buffered,
         defer: false
@@ -24,6 +24,10 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
         action: nil
     )
     private let hostStatusLabel = NSTextField(labelWithString: "未开启被控")
+    private let screenPermLabel = NSTextField(labelWithString: "录屏检查中")
+    private let screenPermBtn = NSButton(title: "去授权", target: nil, action: nil)
+    private let axPermLabel = NSTextField(labelWithString: "辅助功能检查中")
+    private let axPermBtn = NSButton(title: "去授权", target: nil, action: nil)
     private let hostIdValue = NSTextField(labelWithString: "-")
     private let copyIdBtn = NSButton(title: "复制 ID", target: nil, action: nil)
     private let pairCodeValue = NSTextField(labelWithString: "------")
@@ -45,6 +49,10 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
     private var rdp: Process?
 
     private var statusItem: NSStatusItem?
+    private var permTimer: Timer?
+    private var permPromptedOnLaunch = false
+    private var lastAgentOnline = false
+    private var lastSessionCount = 0
     private var agentProcess: Process?
     private var agentStdin: FileHandle?
     private var agentHostId: String = ""
@@ -81,6 +89,18 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
         hostStatusLabel.textColor = .secondaryLabelColor
         hostStatusLabel.font = NSFont.systemFont(ofSize: 12)
 
+        screenPermLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        screenPermBtn.target = self
+        screenPermBtn.action = #selector(requestScreenPermission)
+        screenPermBtn.bezelStyle = .rounded
+        screenPermBtn.controlSize = .small
+
+        axPermLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        axPermBtn.target = self
+        axPermBtn.action = #selector(requestAccessibilityPermission)
+        axPermBtn.bezelStyle = .rounded
+        axPermBtn.controlSize = .small
+
         hostIdValue.isSelectable = true
         hostIdValue.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
         copyIdBtn.target = self
@@ -114,6 +134,14 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
 
         let hostHeader = NSTextField(labelWithString: "本机被控（中继配对 / 局域网）")
         hostHeader.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let permRow = NSStackView(views: [
+            NSTextField(labelWithString: "系统权限:"),
+            screenPermLabel,
+            screenPermBtn,
+            axPermLabel,
+            axPermBtn,
+        ])
+        permRow.spacing = 8
         let idRow = NSStackView(views: [NSTextField(labelWithString: "设备 ID:"), hostIdValue, copyIdBtn])
         idRow.spacing = 8
         let pairRow = NSStackView(views: [NSTextField(labelWithString: "配对码:"), pairCodeValue, genPairBtn, copyPairBtn])
@@ -144,6 +172,7 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
             hostEnabled,
             launchAtLogin,
             hostStatusLabel,
+            permRow,
             idRow,
             pairRow,
             hostActionRow,
@@ -173,9 +202,20 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
             try? Data("ready\n".utf8).write(to: URL(fileURLWithPath: upgradeMarker), options: .withoutOverwriting)
         }
 
+        refreshPermissions()
+        permTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            self?.refreshPermissions()
+        }
+
         if hostEnabled.state == .on {
             ensureStatusItem()
             startHostAgent()
+            if (!CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted()) && !permPromptedOnLaunch {
+                permPromptedOnLaunch = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    self?.promptMissingPermissionsIfNeeded(bringWindowFront: true)
+                }
+            }
         }
     }
 
@@ -189,6 +229,8 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        permTimer?.invalidate()
+        permTimer = nil
         stopHostAgent()
         viewer?.transport.stop()
         if let rdp, rdp.isRunning { rdp.terminate() }
@@ -201,9 +243,10 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "打开 QuickDesk 主窗口", action: #selector(showMainWindow), keyEquivalent: "")
         menu.addItem(withTitle: "生成 6 位配对码", action: #selector(generatePairCode), keyEquivalent: "")
+        menu.addItem(withTitle: "检查并授予录屏/辅助功能权限…", action: #selector(openPermissionGuide), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "退出 QuickDesk", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        for mi in menu.items where mi.action == #selector(showMainWindow) || mi.action == #selector(generatePairCode) {
+        for mi in menu.items where mi.action == #selector(showMainWindow) || mi.action == #selector(generatePairCode) || mi.action == #selector(openPermissionGuide) {
             mi.target = self
         }
         item.menu = menu
@@ -250,14 +293,109 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
         let enabled = hostEnabled.state == .on
         UserDefaults.standard.set(enabled, forKey: "HostEnabled")
         if enabled {
-            if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
-            let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-            _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
             ensureStatusItem()
             startHostAgent()
+            refreshPermissions()
+            promptMissingPermissionsIfNeeded(bringWindowFront: false)
         } else {
             stopHostAgent()
             removeStatusItem()
+            refreshPermissions()
+        }
+    }
+
+    private func refreshPermissions() {
+        let screenOk = CGPreflightScreenCaptureAccess()
+        let axOk = AXIsProcessTrusted()
+
+        screenPermLabel.stringValue = screenOk ? "录屏 ✓" : "录屏 未授权"
+        screenPermLabel.textColor = screenOk ? .systemGreen : .systemOrange
+        screenPermBtn.isHidden = screenOk
+
+        axPermLabel.stringValue = axOk ? "辅助功能 ✓" : "辅助功能 未授权"
+        axPermLabel.textColor = axOk ? .systemGreen : .systemOrange
+        axPermBtn.isHidden = axOk
+
+        if lastSessionCount > 0 {
+            statusItem?.button?.title = "● QuickDesk"
+        } else if hostEnabled.state == .on && (!screenOk || !axOk) {
+            statusItem?.button?.title = "⚠ QuickDesk"
+        } else {
+            statusItem?.button?.title = "QuickDesk"
+        }
+    }
+
+    private func openPrivacyPane(_ anchor: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func requestScreenPermission() {
+        _ = CGRequestScreenCaptureAccess()
+        openPrivacyPane("Privacy_ScreenCapture")
+    }
+
+    @objc private func requestAccessibilityPermission() {
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+        openPrivacyPane("Privacy_Accessibility")
+    }
+
+    @objc private func openPermissionGuide() {
+        promptMissingPermissionsIfNeeded(bringWindowFront: true, showAlreadyGrantedHint: true)
+    }
+
+    private func promptMissingPermissionsIfNeeded(bringWindowFront: Bool, showAlreadyGrantedHint: Bool = false) {
+        let screenOk = CGPreflightScreenCaptureAccess()
+        let axOk = AXIsProcessTrusted()
+        if screenOk && axOk {
+            if showAlreadyGrantedHint {
+                let alert = NSAlert()
+                alert.messageText = "系统权限已就绪"
+                alert.informativeText = "录屏与辅助功能权限均已开启，可以正常被远程控制。"
+                alert.addButton(withTitle: "好的")
+                alert.runModal()
+            }
+            return
+        }
+        if !screenOk {
+            _ = CGRequestScreenCaptureAccess()
+        }
+        if !axOk {
+            let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+            _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+        }
+        if bringWindowFront {
+            NSApp.activate(ignoringOtherApps: true)
+            workspace.makeKeyAndOrderFront(nil)
+        }
+        var missing: [String] = []
+        if !screenOk { missing.append("• 录屏与系统录音（用于远程查看画面）") }
+        if !axOk { missing.append("• 辅助功能（用于远程鼠标与键盘控制）") }
+        let alert = NSAlert()
+        alert.messageText = "需要授予 QuickDesk 系统权限"
+        alert.informativeText = "检测到以下权限尚未开启，已自动将 QuickDesk 加入系统授权列表：\n\n"
+            + missing.joined(separator: "\n")
+            + "\n\n点击下方按钮直达系统设置开启开关即可。"
+        if !screenOk {
+            alert.addButton(withTitle: "打开录屏设置")
+        }
+        if !axOk {
+            alert.addButton(withTitle: "打开辅助功能设置")
+        }
+        alert.addButton(withTitle: "稍后再说")
+        let resp = alert.runModal()
+        if !screenOk && !axOk {
+            if resp == .alertFirstButtonReturn {
+                openPrivacyPane("Privacy_ScreenCapture")
+            } else if resp == .alertSecondButtonReturn {
+                openPrivacyPane("Privacy_Accessibility")
+            }
+        } else if !screenOk && resp == .alertFirstButtonReturn {
+            openPrivacyPane("Privacy_ScreenCapture")
+        } else if !axOk && resp == .alertFirstButtonReturn {
+            openPrivacyPane("Privacy_Accessibility")
         }
     }
 
@@ -399,19 +537,19 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
             }
             trustedBtn.title = "已信任设备 (\(agentTrusted.count))…"
 
+            lastSessionCount = sessions.count
+            lastAgentOnline = online
             if !sessions.isEmpty {
                 hostStatusLabel.stringValue = "● 正在被远程控制（\(sessions.count) 个会话）"
                 hostStatusLabel.textColor = .systemGreen
-                statusItem?.button?.title = "● QuickDesk"
             } else if online {
                 hostStatusLabel.stringValue = "在线 · \(status)"
                 hostStatusLabel.textColor = .systemGreen
-                statusItem?.button?.title = "QuickDesk"
             } else {
                 hostStatusLabel.stringValue = status.isEmpty ? "离线" : status
                 hostStatusLabel.textColor = .secondaryLabelColor
-                statusItem?.button?.title = "QuickDesk"
             }
+            refreshPermissions()
         }
     }
 
@@ -427,7 +565,7 @@ final class QuickDeskLauncher: NSObject, NSApplicationDelegate {
 
     @objc private func copyPairInfo() {
         guard !agentHostId.isEmpty, let code = agentPairCode, !code.isEmpty else { return }
-        let text = "设备ID: \(agentHostId)\n配对码: \(code)"
+        let text = "QD-\(agentHostId)-\(code)"
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
