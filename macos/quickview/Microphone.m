@@ -101,7 +101,10 @@ static void publish(int input){
         desc=[[CATapDescription alloc] initMonoMixdownOfProcesses:@[@(proc)]];
         desc.name=@"QuickDesk Microphone · Remote";
         desc.privateTap=NO;desc.muteBehavior=CATapMuted;
-        if(@available(macOS 26.0,*))desc.processRestoreEnabled=NO;
+        if(@available(macOS 26.0,*)){
+            if([desc respondsToSelector:NSSelectorFromString(@"setProcessRestoreEnabled:")])
+                [desc setValue:@NO forKey:@"processRestoreEnabled"];
+        }
         TRY(AudioHardwareCreateProcessTap(desc,&tap))
         NSDictionary *opt=@{@kAudioAggregateDeviceNameKey:@"QuickDesk Microphone",
             @kAudioAggregateDeviceUIDKey:@"com.quickdesk.dev.remote-microphone.v1",
