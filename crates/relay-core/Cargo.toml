@@ -8,6 +8,10 @@ publish = false
 name = "quickdesk-mac-agent"
 path = "src/bin/quickdesk-mac-agent.rs"
 
+[[bin]]
+name = "quickdesk-linux-agent"
+path = "src/bin/quickdesk-linux-agent.rs"
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"

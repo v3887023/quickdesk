@@ -367,7 +367,7 @@ internal object HomeDialogs {
             title = entry.name,
             buildBody = { dialog, body ->
                 var hasRow = false
-                if (entry.mode == DeviceEntry.MODE_RELAY && entry.os != DeviceEntry.OS_MACOS) {
+                if (entry.mode == DeviceEntry.MODE_RELAY && entry.os == DeviceEntry.OS_WINDOWS) {
                     val nextProto = if (entry.isQuickView()) DeviceEntry.PROTO_RDP else DeviceEntry.PROTO_QUICKVIEW
                     val title = if (entry.isQuickView()) "切换为 RDP 桌面模式" else "切换为 QuickView 模式"
                     val sub = if (entry.isQuickView()) "使用 Windows 原生 RDP 协议连接" else "60fps 低延迟硬解，支持直接解锁与免密码"

@@ -663,6 +663,22 @@ async fn handle_peer_stream_direct(
             ) => result,
         };
     }
+    #[cfg(target_os = "linux")]
+    if pf.host == MAC_HOST {
+        return tokio::select! {
+            _ = cancel.cancelled() => Ok(()),
+            result = crate::linux_host::handle_session(
+                stream,
+                &hostname,
+                client_label,
+                pf.port,
+                is_lan_direct,
+                callbacks,
+                span,
+                cancel.clone(),
+            ) => result,
+        };
+    }
     let target_host = if pf.host.trim().is_empty() || pf.host == "localhost" {
         "127.0.0.1"
     } else {

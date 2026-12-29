@@ -211,8 +211,10 @@ pub async fn pair_device(
     {
         let mut g = backend.config.lock().unwrap();
         let local_port = next_free_local_port(&g.devices);
-        let is_mac = ps.platform.to_lowercase().contains("mac");
-        let final_mode = if is_mac && mode == "rdp" {
+        let plat_lower = ps.platform.to_lowercase();
+        let is_mac = plat_lower.contains("mac");
+        let is_linux = plat_lower.contains("linux");
+        let final_mode = if (is_mac || is_linux) && mode == "rdp" {
             "quickview".to_string()
         } else {
             mode
@@ -221,7 +223,13 @@ pub async fn pair_device(
             "vnc" => ("macos".to_string(), "127.0.0.1".to_string(), 5900),
             "ssh" => ("linux".to_string(), "127.0.0.1".to_string(), 22),
             "quickview" => (
-                "macos".to_string(),
+                if is_linux {
+                    "linux".to_string()
+                } else if is_mac {
+                    "macos".to_string()
+                } else {
+                    "windows".to_string()
+                },
                 crate::protocol::host::MAC_HOST.to_string(),
                 0,
             ),

@@ -579,7 +579,7 @@ class MainActivity : AppCompatActivity() {
         val effective = entry.resolveDisplayPrefs(globalPrefs)
         desktop.applyDisplayPreferences(effective)
         hud.syncDisplayPreferences(effective, entry.name, entry.hasCustomDisplayPrefs())
-        hud.setQuickViewMode(entry.isQuickView(), entry.os == DeviceEntry.OS_MACOS)
+        hud.setQuickViewMode(entry.isQuickView(), entry.os != DeviceEntry.OS_WINDOWS)
         applyOrientationPreference(effective.orientationMode, inSession = true)
         val started = if (entry.isQuickView()) {
             session.startQuickView(
@@ -587,7 +587,7 @@ class MainActivity : AppCompatActivity() {
                 entry.id,
                 0,
                 entry.password,
-                entry.os == DeviceEntry.OS_MACOS
+                entry.os != DeviceEntry.OS_WINDOWS
             )
         } else {
             session.start(entry.host, entry.port, entry.username, entry.password, entry.fingerprint, entry.relayJson, entry.id)
@@ -612,7 +612,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleQuickLogin() {
         val dev = activeDevice ?: return
-        val isMac = dev.os == DeviceEntry.OS_MACOS
+        val isMac = dev.os != DeviceEntry.OS_WINDOWS
         if (dev.password.isNotEmpty()) {
             session.quickUnlock(dev.password, isMac)
             return

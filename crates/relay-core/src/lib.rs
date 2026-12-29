@@ -5,14 +5,24 @@ mod diagnostics;
 pub mod invitation;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_host;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_host;
 pub fn set_mac_default_bitrate_kbps(kbps: i32) {
     #[cfg(target_os = "macos")]
     mac_host::set_default_bitrate_kbps(kbps);
     #[cfg(not(target_os = "macos"))]
     let _ = kbps;
 }
+pub fn set_linux_default_bitrate_kbps(kbps: i32) {
+    #[cfg(target_os = "linux")]
+    linux_host::set_default_bitrate_kbps(kbps);
+    #[cfg(not(target_os = "linux"))]
+    let _ = kbps;
+}
 #[cfg(target_os = "macos")]
 pub use mac_host::run_lan_direct_server;
+#[cfg(target_os = "linux")]
+pub use linux_host::run_lan_direct_server;
 #[allow(dead_code)]
 #[path = "../../../src/protocol/mod.rs"]
 mod protocol;

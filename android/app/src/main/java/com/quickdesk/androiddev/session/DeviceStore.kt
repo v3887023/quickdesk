@@ -48,7 +48,11 @@ internal data class DeviceEntry(
 
     fun subtitle(): String = when {
         isQuickView() -> {
-            val osLabel = if (os == OS_MACOS) "Mac" else "Windows"
+            val osLabel = when (os) {
+                OS_MACOS -> "Mac"
+                OS_LINUX -> "Linux"
+                else -> "Windows"
+            }
             val tail = peerSummary.ifEmpty { "中继" }
             "QuickView · $osLabel · $tail"
         }
@@ -91,6 +95,7 @@ internal data class DeviceEntry(
         const val PROTO_QUICKVIEW = "quickview"
         const val OS_WINDOWS = "windows"
         const val OS_MACOS = "macos"
+        const val OS_LINUX = "linux"
 
         fun fromJson(obj: JSONObject): DeviceEntry = DeviceEntry(
             id = obj.getString("id"),
@@ -352,7 +357,7 @@ internal object DeviceStore {
         protocol: String
     ): List<DeviceEntry> {
         val updated = loadAll(context).map {
-            if (it.id == id && it.os != DeviceEntry.OS_MACOS) {
+            if (it.id == id && it.os != DeviceEntry.OS_MACOS && it.os != DeviceEntry.OS_LINUX) {
                 it.copy(protocol = protocol)
             } else {
                 it
@@ -381,8 +386,18 @@ internal object DeviceStore {
     ): DeviceEntry {
         val cleanPeerId = peerId.trim()
         val cleanName = name.trim().ifEmpty { cleanPeerId }
-        val os = if (platform.lowercase().contains("mac")) DeviceEntry.OS_MACOS else DeviceEntry.OS_WINDOWS
-        val resolvedProto = if (os == DeviceEntry.OS_MACOS) DeviceEntry.PROTO_QUICKVIEW else protocol
+        val lowerPlat = platform.lowercase()
+        val os = when {
+            lowerPlat.contains("mac") -> DeviceEntry.OS_MACOS
+            lowerPlat.contains("linux") -> DeviceEntry.OS_LINUX
+            else -> DeviceEntry.OS_WINDOWS
+        }
+        val resolvedProto =
+            if (os == DeviceEntry.OS_MACOS || os == DeviceEntry.OS_LINUX) {
+                DeviceEntry.PROTO_QUICKVIEW
+            } else {
+                protocol
+            }
         val relayJson = JSONObject().apply {
             put("server", JSONObject(settings.serverJson()))
             put("client_id", settings.clientId)
@@ -426,7 +441,8 @@ internal object DeviceStore {
             leftRaw.startsWith("QD-") -> leftRaw.removePrefix("QD-")
             leftRaw.length >= 3 &&
                 leftRaw.substring(0, 3).equals("qd-", ignoreCase = true) &&
-                !leftRaw.lowercase().startsWith("qd-mac-") -> leftRaw.substring(3)
+                !leftRaw.lowercase().startsWith("qd-mac-") &&
+                !leftRaw.lowercase().startsWith("qd-linux-") -> leftRaw.substring(3)
             else -> leftRaw
         }.trim()
         require(pid.length >= 5 && pid.none { it.isWhitespace() } && code.length == 6 && code.all { it.isDigit() }) {

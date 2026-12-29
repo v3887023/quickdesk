@@ -187,10 +187,14 @@ async fn run_relay(
     span: &crate::diagnostics::Span,
 ) -> Result<()> {
     ensure!(
-        d.os == "macos" || d.os == "windows",
-        "仅支持 macOS / Windows QuickView 设备"
+        d.os == "macos" || d.os == "windows" || d.os == "linux",
+        "仅支持 macOS / Windows / Linux QuickView 设备"
     );
-    let target_label = if d.os == "macos" { "Mac" } else { "Windows" };
+    let target_label = match d.os.as_str() {
+        "macos" => "Mac",
+        "linux" => "Linux",
+        _ => "Windows",
+    };
     let exe = crate::desktop_components::executable(crate::desktop_components::Component::QuickView)?;
     ensure!(exe.is_file(), "缺少 QuickViewCursor.exe，请构建 Mac 查看器组件");
 
@@ -209,7 +213,7 @@ async fn run_relay(
     span.mark("relay_mac_connect");
     #[cfg(feature = "tauri-workspace")]
     let mut view = if workspace::tauri_active() {
-        Some(SessionViews::open_quickview(&d.id, &d.name, d.os == "macos").await?)
+        Some(SessionViews::open_quickview(&d.id, &d.name, d.os != "windows").await?)
     } else {
         None
     };
@@ -545,7 +549,7 @@ async fn run_lan_ssh(d: &DeviceConfig, notify: &Notify, span: &crate::diagnostic
     );
     #[cfg(feature = "tauri-workspace")]
     let mut view = if workspace::tauri_active() {
-        Some(SessionViews::open_quickview(&d.id, &d.name, d.os == "macos").await?)
+        Some(SessionViews::open_quickview(&d.id, &d.name, d.os != "windows").await?)
     } else {
         None
     };

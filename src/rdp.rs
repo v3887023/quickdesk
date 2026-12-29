@@ -55,11 +55,11 @@ pub fn normalize(device: &mut DeviceConfig) -> Result<()> {
     let quickview = device.mode == "quickview";
     if quickview {
         let lan_mac = device.auth_mode == "lan" && device.os == "macos" && device.remote_port == 22;
-        let relay_qv =
-            device.auth_mode == "trusted_key" && (device.os == "macos" || device.os == "windows");
+        let relay_qv = device.auth_mode == "trusted_key"
+            && (device.os == "macos" || device.os == "windows" || device.os == "linux");
         ensure!(
             crate::edition::QUICKVIEW && (lan_mac || relay_qv),
-            "QuickView 需要支持该组件的 Windows 版本和 macOS/Windows 目标"
+            "QuickView 需要支持该组件的 Windows 版本和 macOS/Windows/Linux 目标"
         );
         device.rdp_username.clear();
         device.rdp_domain.clear();

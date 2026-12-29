@@ -407,6 +407,7 @@ pub fn parse_pair_token(input: &str) -> Result<(String, String)> {
     } else if left_raw.len() >= 3
         && left_raw[..3].eq_ignore_ascii_case("qd-")
         && !left_raw.to_ascii_lowercase().starts_with("qd-mac-")
+        && !left_raw.to_ascii_lowercase().starts_with("qd-linux-")
     {
         &left_raw[3..]
     } else {
