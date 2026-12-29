@@ -15,9 +15,12 @@ mod macos_agent {
     };
     use serde::{Deserialize, Serialize};
     use std::collections::HashMap;
-    use std::path::PathBuf;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
-    use std::io::BufRead;
+    use std::time::Duration;
     use tokio_util::sync::CancellationToken;
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -269,10 +272,102 @@ mod macos_agent {
         });
     }
 
+    fn socket_path_for(config_path: &Path) -> PathBuf {
+        config_path.with_file_name("agent.sock")
+    }
+
+    fn query_unix_socket(sock_path: &Path, cmd: &str) -> Result<String> {
+        let mut stream = UnixStream::connect(sock_path).with_context(|| {
+            format!(
+                "无法连接 QuickDesk Mac Agent 控制口（请确认 QuickDesk.app 正在运行）: {}",
+                sock_path.display()
+            )
+        })?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+        stream.write_all(format!("{cmd}\n").as_bytes())?;
+        stream.flush()?;
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line)?;
+        let trimmed = line.trim().to_string();
+        if trimmed.is_empty() {
+            anyhow::bail!("QuickDesk Mac Agent 未返回响应");
+        }
+        Ok(trimmed)
+    }
+
+    fn start_unix_control_server(sock_path: PathBuf, state: Arc<Mutex<AgentState>>) {
+        if let Some(parent) = sock_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = match UnixListener::bind(&sock_path) {
+            Ok(l) => l,
+            Err(err) => {
+                emit_log(format!("绑定本机控制 socket 失败: {err}"));
+                return;
+            }
+        };
+        let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut stream) = conn else {
+                    continue;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let mut line = String::new();
+                if BufReader::new(&stream).read_line(&mut line).is_err() {
+                    continue;
+                }
+                let cmd = line.trim();
+                let resp = match cmd {
+                    "pair_code" => {
+                        let mut g = state.lock().unwrap();
+                        let code = {
+                            let mut s = g.shared.lock().unwrap();
+                            s.generate_pairing_code(180)
+                        };
+                        g.emit_state();
+                        let s = g.shared.lock().unwrap();
+                        let ttl = s.current_valid_pair_code().map_or(180, |(_, t)| t);
+                        serde_json::json!({
+                            "host_id": s.host_id,
+                            "pair_code": code,
+                            "pair_ttl_secs": ttl,
+                            "online": g.online,
+                            "status": g.status,
+                        })
+                    }
+                    "status" => {
+                        let g = state.lock().unwrap();
+                        let s = g.shared.lock().unwrap();
+                        let (code, ttl) = match s.current_valid_pair_code() {
+                            Some((c, t)) => (Some(c), t),
+                            None => (None, 0),
+                        };
+                        serde_json::json!({
+                            "host_id": s.host_id,
+                            "pair_code": code,
+                            "pair_ttl_secs": ttl,
+                            "online": g.online,
+                            "status": g.status,
+                            "trusted_count": s.trusted_clients.len(),
+                        })
+                    }
+                    _ => serde_json::json!({ "error": "unknown_command" }),
+                };
+                let _ = writeln!(stream, "{resp}");
+                let _ = stream.flush();
+            }
+        });
+    }
+
     pub fn run() -> Result<()> {
         let mut args = std::env::args().skip(1);
         let mut config_path = default_config_path();
         let mut import_path: Option<String> = None;
+        let mut query_cmd: Option<&'static str> = None;
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--config" => {
@@ -283,8 +378,20 @@ mod macos_agent {
                 "--import-config" => {
                     import_path = args.next();
                 }
+                "--pair-code" => {
+                    query_cmd = Some("pair_code");
+                }
+                "--status" => {
+                    query_cmd = Some("status");
+                }
                 _ => {}
             }
+        }
+        let sock_path = socket_path_for(&config_path);
+        if let Some(cmd) = query_cmd {
+            let reply = query_unix_socket(&sock_path, cmd)?;
+            println!("{reply}");
+            return Ok(());
         }
 
         let mut cfg = load_or_create_config(&config_path)?;
@@ -359,6 +466,7 @@ mod macos_agent {
             }
 
             restart_relay_loop(&state);
+            start_unix_control_server(sock_path.clone(), state.clone());
 
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
             std::thread::spawn(move || {
@@ -398,6 +506,7 @@ mod macos_agent {
                             let _ = save_config(&g.config_path, &g.cfg);
                         }
                         restart_relay_loop(&state);
+            start_unix_control_server(sock_path.clone(), state.clone());
                     }
                     AgentCommand::SetBitrate { bitrate_kbps } => {
                         let normalized = if bitrate_kbps <= 0 {
@@ -445,6 +554,7 @@ mod macos_agent {
                                             let _ = save_config(&g.config_path, &g.cfg);
                                         }
                                         restart_relay_loop(&state);
+            start_unix_control_server(sock_path.clone(), state.clone());
                                         continue;
                                     }
                                 }
@@ -458,10 +568,12 @@ mod macos_agent {
                         if let Some(c) = cancel {
                             c.cancel();
                         }
+                        let _ = std::fs::remove_file(&sock_path);
                         break;
                     }
                 }
             }
+            let _ = std::fs::remove_file(&sock_path);
             Ok(())
         })
     }
