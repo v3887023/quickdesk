@@ -111,75 +111,105 @@ class DxgiCapture {
         if (!device_)
             return false;
         ComPtr<IDXGIDevice> dxgiDev;
-        ComPtr<IDXGIAdapter> adapter;
-        if (FAILED(device_.As(&dxgiDev)) || !dxgiDev || FAILED(dxgiDev->GetAdapter(&adapter)) || !adapter)
+        ComPtr<IDXGIAdapter> curAdapter;
+        DXGI_ADAPTER_DESC curDesc{};
+        if (FAILED(device_.As(&dxgiDev)) || !dxgiDev ||
+            FAILED(dxgiDev->GetAdapter(&curAdapter)) || !curAdapter ||
+            FAILED(curAdapter->GetDesc(&curDesc)))
             return false;
-        ComPtr<IDXGIOutput1> firstAttached;
-        for (UINT oi = 0;; ++oi) {
-            ComPtr<IDXGIOutput> out;
-            if (adapter->EnumOutputs(oi, &out) == DXGI_ERROR_NOT_FOUND)
-                break;
-            DXGI_OUTPUT_DESC od{};
-            if (FAILED(out->GetDesc(&od)) || !od.AttachedToDesktop)
-                continue;
-            ComPtr<IDXGIOutput1> out1;
-            if (FAILED(out.As(&out1)))
-                continue;
-            if (od.DesktopCoordinates.left == 0 && od.DesktopCoordinates.top == 0) {
-                output1_ = out1;
+
+        auto pickFromAdapter = [&](IDXGIAdapter *ad) -> bool {
+            ComPtr<IDXGIOutput1> firstAttached;
+            for (UINT oi = 0;; ++oi) {
+                ComPtr<IDXGIOutput> out;
+                if (ad->EnumOutputs(oi, &out) == DXGI_ERROR_NOT_FOUND)
+                    break;
+                DXGI_OUTPUT_DESC od{};
+                if (FAILED(out->GetDesc(&od)) || !od.AttachedToDesktop)
+                    continue;
+                ComPtr<IDXGIOutput1> out1;
+                if (FAILED(out.As(&out1)))
+                    continue;
+                if (od.DesktopCoordinates.left == 0 && od.DesktopCoordinates.top == 0) {
+                    output1_ = out1;
+                    return true;
+                }
+                if (!firstAttached)
+                    firstAttached = out1;
+            }
+            if (firstAttached) {
+                output1_ = firstAttached;
                 return true;
             }
-            if (!firstAttached)
-                firstAttached = out1;
+            return false;
+        };
+
+        ComPtr<IDXGIFactory1> freshFactory;
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&freshFactory))) && freshFactory) {
+            for (UINT ai = 0;; ++ai) {
+                ComPtr<IDXGIAdapter1> ad;
+                if (freshFactory->EnumAdapters1(ai, &ad) == DXGI_ERROR_NOT_FOUND)
+                    break;
+                DXGI_ADAPTER_DESC1 desc{};
+                if (FAILED(ad->GetDesc1(&desc)))
+                    continue;
+                if (desc.AdapterLuid.LowPart == curDesc.AdapterLuid.LowPart &&
+                    desc.AdapterLuid.HighPart == curDesc.AdapterLuid.HighPart) {
+                    if (pickFromAdapter(ad.Get()))
+                        return true;
+                    break;
+                }
+            }
         }
-        if (firstAttached) {
-            output1_ = firstAttached;
-            return true;
-        }
-        return false;
+        return pickFromAdapter(curAdapter.Get());
     }
 
     bool recreateDuplication(bool *shouldExit = nullptr) {
         dup_.Reset();
-        if (onTopologyLost_ && onTopologyLost_()) {
-            refreshOutputOnCurrentDevice();
-        }
+        if (onTopologyLost_)
+            onTopologyLost_();
+        refreshOutputOnCurrentDevice();
         if (!output1_)
             return false;
         DXGI_OUTPUT_DESC od{};
-        if (FAILED(output1_->GetDesc(&od)) || !od.AttachedToDesktop) {
-            refreshOutputOnCurrentDevice();
-        }
-        if (output1_ && SUCCEEDED(output1_->GetDesc(&od))) {
+        if (SUCCEEDED(output1_->GetDesc(&od))) {
             UINT nw = UINT(od.DesktopCoordinates.right - od.DesktopCoordinates.left) & ~1u;
             UINT nh = UINT(od.DesktopCoordinates.bottom - od.DesktopCoordinates.top) & ~1u;
             if (!od.AttachedToDesktop || (nw >= 200 && nh >= 200 && (nw != width_ || nh != height_))) {
+                fprintf(stderr, "DxgiCapture output changed attached=%d %ux%u (was %ux%u), requesting reconnect\n",
+                        od.AttachedToDesktop ? 1 : 0, nw, nh, width_, height_);
                 needsReconnect_ = true;
                 if (shouldExit)
                     *shouldExit = true;
                 return false;
             }
         }
-        HRESULT hr = output1_->DuplicateOutput(device_.Get(), &dup_);
-        if (SUCCEEDED(hr) && dup_) {
-            consecutiveDupFail_ = 0;
-            return true;
+        HRESULT hr = E_FAIL;
+        for (int retry = 0; retry < 3; ++retry) {
+            hr = output1_->DuplicateOutput(device_.Get(), &dup_);
+            if (SUCCEEDED(hr) && dup_) {
+                consecutiveDupFail_ = 0;
+                return true;
+            }
+            dup_.Reset();
+            if (hr == DXGI_ERROR_SESSION_DISCONNECTED) {
+                fprintf(stderr, "DxgiCapture session disconnected (0x%08lx), exiting\n", hr);
+                if (shouldExit)
+                    *shouldExit = true;
+                return false;
+            }
+            if (hr == DXGI_ERROR_MODE_CHANGE_IN_PROGRESS ||
+                hr == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE ||
+                hr == DXGI_ERROR_ACCESS_LOST ||
+                hr == E_ACCESSDENIED) {
+                Sleep(80);
+                refreshOutputOnCurrentDevice();
+                continue;
+            }
+            break;
         }
-        dup_.Reset();
         fprintf(stderr, "DxgiCapture DuplicateOutput hr=0x%08lx\n", hr);
-        if (hr == DXGI_ERROR_SESSION_DISCONNECTED) {
-            fprintf(stderr, "DxgiCapture session disconnected (0x%08lx), exiting\n", hr);
-            if (shouldExit)
-                *shouldExit = true;
-            return false;
-        }
         ++consecutiveDupFail_;
-        if (hr == DXGI_ERROR_MODE_CHANGE_IN_PROGRESS ||
-            hr == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE ||
-            hr == DXGI_ERROR_ACCESS_LOST ||
-            hr == E_ACCESSDENIED) {
-            refreshOutputOnCurrentDevice();
-        }
         if (consecutiveDupFail_ >= 3) {
             fprintf(stderr, "DxgiCapture persistent DuplicateOutput failure (%d), requesting clean reconnect\n",
                     consecutiveDupFail_);

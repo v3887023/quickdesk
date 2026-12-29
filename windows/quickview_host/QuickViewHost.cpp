@@ -512,8 +512,6 @@ int wmain(int argc, wchar_t **argv) {
             }
             winInput.detachInputThread();
             g_stopping.store(true, std::memory_order_relaxed);
-        if (capture.needsReconnect())
-            exitCode = kExitCodeReconnectNeeded;
         });
 
         bool fineTimer = timeBeginPeriod(1) == TIMERR_NOERROR;
@@ -533,8 +531,6 @@ int wmain(int argc, wchar_t **argv) {
         };
         if (!sendLockStateIfChanged(capture.isLockScreenDesktop() ? 1 : 0)) {
             g_stopping.store(true, std::memory_order_relaxed);
-        if (capture.needsReconnect())
-            exitCode = kExitCodeReconnectNeeded;
         }
 
         while (!g_stopping.load(std::memory_order_relaxed)) {
@@ -584,8 +580,11 @@ int wmain(int argc, wchar_t **argv) {
         }
 
         g_stopping.store(true, std::memory_order_relaxed);
-        if (capture.needsReconnect())
+        if (capture.needsReconnect()) {
             exitCode = kExitCodeReconnectNeeded;
+            printf("QUICKVIEW_HOST_RECONNECT\n");
+            fflush(stdout);
+        }
         if (fineTimer)
             timeEndPeriod(1);
         audio.stop();

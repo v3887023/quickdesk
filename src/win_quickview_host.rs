@@ -10,11 +10,41 @@ use crate::protocol::tunnel::{
 use anyhow::{bail, ensure, Context, Result};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static ACTIVE_QV_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+static PENDING_QV_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+static QV_LIFECYCLE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn qv_lifecycle_lock() -> &'static tokio::sync::Mutex<()> {
+    QV_LIFECYCLE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn is_reconnect_signal_line(line: &str) -> bool {
+    line.trim() == "QUICKVIEW_HOST_RECONNECT"
+}
+
+fn spawn_reconnect_stdout_watcher<R>(mut reader: R, flag: Arc<AtomicBool>)
+where
+    R: tokio::io::AsyncBufRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if is_reconnect_signal_line(&line) {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+    });
+}
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::process::Command;
@@ -964,6 +994,16 @@ pub async fn handle_session(
         bail!("缺少 QuickViewHost.exe");
     }
 
+    struct PendingConnectionGuard;
+    impl Drop for PendingConnectionGuard {
+        fn drop(&mut self) {
+            PENDING_QV_CONNECTIONS.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    PENDING_QV_CONNECTIONS.fetch_add(1, Ordering::SeqCst);
+    let pending_guard = PendingConnectionGuard;
+    let startup_guard = qv_lifecycle_lock().lock().await;
+
     let host_cfg = crate::config::load_config().host;
     let in_session_zero = console_spawn::is_running_in_session_zero();
     let effective_req_display = requested_display.map(|(w, h, dpi)| {
@@ -1042,11 +1082,12 @@ pub async fn handle_session(
     };
     let mut line = String::new();
     let mut child: console_spawn::HostChild;
+    let host_reconnect_signaled = Arc::new(AtomicBool::new(false));
     if in_session_zero {
         let (c, stdout) = console_spawn::spawn_in_console(&host_exe, &args)?;
         child = c;
-        let read_res =
-            timeout(Duration::from_secs(12), BufReader::new(stdout).read_line(&mut line)).await;
+        let mut reader = BufReader::new(stdout);
+        let read_res = timeout(Duration::from_secs(12), reader.read_line(&mut line)).await;
         let Ok(Ok(n)) = read_res else {
             child.kill_now().await;
             send_login_error(&mut stream, "Windows QuickView 采集启动超时").await?;
@@ -1057,6 +1098,7 @@ pub async fn handle_session(
             send_login_error(&mut stream, "Windows QuickView 采集进程提前退出").await?;
             bail!("QuickViewHost 提前退出");
         }
+        spawn_reconnect_stdout_watcher(reader, host_reconnect_signaled.clone());
     } else {
         let mut cmd = Command::new(&host_exe);
         cmd.args(&args)
@@ -1070,8 +1112,8 @@ pub async fn handle_session(
             .with_context(|| format!("启动 QuickViewHost 失败: {}", host_exe.display()))?;
         let stdout = local_child.stdout.take().context("无法读取 QuickViewHost 输出")?;
         child = console_spawn::HostChild::Local(local_child);
-        let read_res =
-            timeout(Duration::from_secs(12), BufReader::new(stdout).read_line(&mut line)).await;
+        let mut reader = BufReader::new(stdout);
+        let read_res = timeout(Duration::from_secs(12), reader.read_line(&mut line)).await;
         let Ok(Ok(n)) = read_res else {
             child.kill_now().await;
             send_login_error(&mut stream, "Windows QuickView 采集启动超时").await?;
@@ -1082,6 +1124,7 @@ pub async fn handle_session(
             send_login_error(&mut stream, "Windows QuickView 采集进程提前退出").await?;
             bail!("QuickViewHost 提前退出");
         }
+        spawn_reconnect_stdout_watcher(reader, host_reconnect_signaled.clone());
     }
 
     let (local_port, token) = match parse_ready(&line) {
@@ -1161,21 +1204,35 @@ pub async fn handle_session(
         (callbacks.on_log)("已启用 QuickView 隐私屏（本机实体屏黑屏）".to_string());
     }
 
+    drop(pending_guard);
+    drop(startup_guard);
+
     let res = bridge_encrypted_tcp_with_stats(stream, local_tcp, cancel, Some(traffic.clone())).await;
+    let teardown_guard = qv_lifecycle_lock().lock().await;
+    if !host_reconnect_signaled.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
     const QV_EXIT_RECONNECT_NEEDED: u32 = 42;
-    let host_requested_reconnect =
-        child.exit_code_if_exited(Duration::from_millis(250)).await == Some(QV_EXIT_RECONNECT_NEEDED);
+    let host_requested_reconnect = host_reconnect_signaled.load(Ordering::SeqCst)
+        || child.exit_code_if_exited(Duration::from_millis(250)).await
+            == Some(QV_EXIT_RECONNECT_NEEDED);
+    let reconnect_waiting = PENDING_QV_CONNECTIONS.load(Ordering::SeqCst) > 0;
     let console_session_switched = spawned_console_sid.is_some_and(|sid| {
         let cur = console_spawn::active_console_session_id();
         sid != 0xFFFF_FFFF && cur != 0xFFFF_FFFF && cur != sid
     });
     let should_lock = ACTIVE_QV_SESSIONS.load(Ordering::SeqCst) <= 1
         && crate::config::load_config().host.quickview_lock_on_disconnect;
-    if should_lock && (console_session_switched || host_requested_reconnect) {
+    if should_lock && (console_session_switched || host_requested_reconnect || reconnect_waiting) {
         if host_requested_reconnect {
             span.mark("win_skip_lock_reconnect_needed");
             (callbacks.on_log)(
                 "检测到登录后显示拓扑变更，跳过断开自动锁屏以便客户端无缝重连".to_string(),
+            );
+        } else if reconnect_waiting {
+            span.mark("win_skip_lock_reconnect_waiting");
+            (callbacks.on_log)(
+                "检测到新会话重连排队中，跳过断开自动锁屏".to_string(),
             );
         } else {
             span.mark("win_skip_lock_session_switched");
@@ -1184,7 +1241,7 @@ pub async fn handle_session(
                     .to_string(),
             );
         }
-        child.graceful_stop(Duration::from_millis(2500)).await;
+        child.graceful_stop(Duration::from_millis(4000)).await;
         if use_virtual_display {
             tokio::time::sleep(Duration::from_millis(350)).await;
         }
@@ -1196,12 +1253,12 @@ pub async fn handle_session(
                 tokio::time::sleep(Duration::from_millis(450)).await;
             }
         }
-        child.graceful_stop(Duration::from_millis(2500)).await;
+        child.graceful_stop(Duration::from_millis(4000)).await;
         if use_virtual_display {
             tokio::time::sleep(Duration::from_millis(350)).await;
         }
     } else {
-        child.graceful_stop(Duration::from_millis(2500)).await;
+        child.graceful_stop(Duration::from_millis(4000)).await;
         if use_virtual_display {
             tokio::time::sleep(Duration::from_millis(350)).await;
         }
@@ -1213,6 +1270,7 @@ pub async fn handle_session(
         }
     }
     drop(active_counter);
+    drop(teardown_guard);
 
     let dur_ms = started_at.elapsed().as_millis().max(1) as u64;
     let tx_bytes = traffic.tx_bytes.load(std::sync::atomic::Ordering::Relaxed);
@@ -1386,5 +1444,13 @@ mod tests {
         drop(guard);
         let after = current_mode();
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn detects_reconnect_signal_line() {
+        assert!(super::is_reconnect_signal_line("QUICKVIEW_HOST_RECONNECT\n"));
+        assert!(super::is_reconnect_signal_line("QUICKVIEW_HOST_RECONNECT\r\n"));
+        assert!(!super::is_reconnect_signal_line("QUICKVIEW_HOST_READY 1234 abcd"));
+        assert!(!super::is_reconnect_signal_line(""));
     }
 }
