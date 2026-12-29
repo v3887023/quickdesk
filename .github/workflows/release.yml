@@ -276,9 +276,8 @@ jobs:
           else
             PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
             if [ -n "$PREV_TAG" ]; then
-              NOTES="$(git log "${PREV_TAG}..${TAG}" --pretty=format:'- %s')
-
-Full Changelog: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+              COMMITS="$(git log "${PREV_TAG}..${TAG}" --pretty=format:'- %s')"
+              NOTES="$(printf '%s\n\nFull Changelog: https://github.com/%s/compare/%s...%s' "$COMMITS" "${{ github.repository }}" "$PREV_TAG" "$TAG")"
             else
               NOTES="$(git log -n 15 --pretty=format:'- %s')"
             fi
