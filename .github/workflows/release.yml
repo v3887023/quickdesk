@@ -189,7 +189,7 @@ jobs:
           fi
           VERSION="${VERSION#v}"
           QUICKDESK_LOCAL_BUILD=1 QUICKDESK_SKIP_QUICKRDP=1 \
-            sh macos/quickview/desktop/build.sh target/macos-release "$VERSION" 1
+            sh macos/quickview/desktop/build.sh "$GITHUB_WORKSPACE/target/macos-release" "$VERSION" 1
 
       - name: Upload macOS release artifact
         uses: actions/upload-artifact@v4
