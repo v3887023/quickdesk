@@ -48,6 +48,7 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
     private var pendingScheduledSpec: Triple<Int, Int, Int>? = null
     private var pointerGenSynced = -1
     private var firstFrameVisible = false
+    private var quickViewMode = false
     var onDesktopSizeChanged: ((Int, Int) -> Unit)? = null
 
     private var cursorX = 0f
@@ -173,7 +174,8 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         }
     }
 
-    fun beginSessionSpec(): Triple<Int, Int, Int> {
+    fun beginSessionSpec(isQuickView: Boolean = false): Triple<Int, Int, Int> {
+        quickViewMode = isQuickView
         firstFrameVisible = false
         pendingScheduledSpec = null
         removeCallbacks(resizeRunnable)
@@ -223,6 +225,15 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         val (physW, physH) = physicalScreenBounds()
         val isPortrait = if (width > 0 && height > 0) height > width else physH > physW
         val isTablet = resources.configuration.smallestScreenWidthDp >= 600
+        if (quickViewMode && displayPrefs.resolutionPreset == DisplayPreferences.RES_AUTO) {
+            val (w, h) = if (isTablet) {
+                if (isPortrait) 1200 to 1920 else 1920 to 1200
+            } else {
+                if (isPortrait) 900 to 1600 else 1600 to 900
+            }
+            val scale = if (displayPrefs.dpiScale in 100..500) displayPrefs.dpiScale else 100
+            return Triple(w, h, scale)
+        }
         val (targetW, targetH) = parsePresetDimensions(
             displayPrefs.resolutionPreset,
             physW,
@@ -235,6 +246,8 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         val longEdge = max(w, h)
         val scale = if (displayPrefs.dpiScale in 100..500) {
             displayPrefs.dpiScale
+        } else if (quickViewMode) {
+            100
         } else if (isTablet) {
             if (longEdge >= 2800) 175 else 150
         } else {

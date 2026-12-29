@@ -573,6 +573,7 @@ mod console_spawn {
         fn SetHandleInformation(h_object: Handle, dw_mask: u32, dw_flags: u32) -> i32;
         fn CloseHandle(h_object: Handle) -> i32;
         fn WaitForSingleObject(h_handle: Handle, dw_milliseconds: u32) -> u32;
+        fn GetExitCodeProcess(h_process: Handle, lp_exit_code: *mut u32) -> i32;
         fn TerminateProcess(h_process: Handle, u_exit_code: u32) -> i32;
     }
 
@@ -701,6 +702,46 @@ mod console_spawn {
                     unsafe {
                         CloseHandle(h as Handle);
                     }
+                }
+            }
+        }
+
+        pub async fn exit_code_if_exited(&mut self, wait: Duration) -> Option<u32> {
+            match self {
+                HostChild::Local(c) => {
+                    if let Ok(Some(st)) = c.try_wait() {
+                        return st.code().map(|x| x as u32);
+                    }
+                    if wait.is_zero() {
+                        return None;
+                    }
+                    tokio::time::timeout(wait, c.wait())
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok())
+                        .and_then(|st| st.code().map(|x| x as u32))
+                }
+                HostChild::Console(p) => {
+                    let h = p.handle;
+                    if h == 0 {
+                        return None;
+                    }
+                    let ms = wait.as_millis().min(2000) as u32;
+                    tokio::task::spawn_blocking(move || unsafe {
+                        if ms > 0 {
+                            WaitForSingleObject(h as Handle, ms);
+                        }
+                        let mut code: u32 = 0;
+                        const STILL_ACTIVE: u32 = 259;
+                        if GetExitCodeProcess(h as Handle, &mut code) != 0 && code != STILL_ACTIVE {
+                            Some(code)
+                        } else {
+                            None
+                        }
+                    })
+                    .await
+                    .ok()
+                    .flatten()
                 }
             }
         }
@@ -925,18 +966,21 @@ pub async fn handle_session(
 
     let host_cfg = crate::config::load_config().host;
     let in_session_zero = console_spawn::is_running_in_session_zero();
+    let effective_req_display = requested_display.map(|(w, h, dpi)| {
+        (w, h, if host_cfg.quickview_sync_dpi { dpi } else { None })
+    });
     let use_virtual_display = host_cfg.quickview_virtual_display
         && ACTIVE_QV_SESSIONS.load(Ordering::SeqCst) == 0
         && crate::platform::is_virtual_display_driver_installed();
     let (_display_guard, active_dims) = if !in_session_zero && !use_virtual_display {
         let (guard, dims, did_switch) =
-            DisplayResolutionGuard::acquire(requested_display, callbacks.on_log.clone());
+            DisplayResolutionGuard::acquire(effective_req_display, callbacks.on_log.clone());
         if did_switch {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         (guard, dims)
     } else {
-        (None, requested_display.map(|(w, h, _)| (w, h)))
+        (None, effective_req_display.map(|(w, h, _)| (w, h)))
     };
 
     let disable_audio = (requested_bitrate_kbps & FLAG_DISABLE_AUDIO) != 0;
@@ -981,7 +1025,7 @@ pub async fn handle_session(
         });
     }
     if in_session_zero || use_virtual_display {
-        if let Some((w, h, dpi)) = requested_display {
+        if let Some((w, h, dpi)) = effective_req_display {
             args.push("--req-display".to_string());
             if let Some(d) = dpi {
                 args.push(format!("{w}x{h}@{d}"));
@@ -1118,18 +1162,28 @@ pub async fn handle_session(
     }
 
     let res = bridge_encrypted_tcp_with_stats(stream, local_tcp, cancel, Some(traffic.clone())).await;
+    const QV_EXIT_RECONNECT_NEEDED: u32 = 42;
+    let host_requested_reconnect =
+        child.exit_code_if_exited(Duration::from_millis(250)).await == Some(QV_EXIT_RECONNECT_NEEDED);
     let console_session_switched = spawned_console_sid.is_some_and(|sid| {
         let cur = console_spawn::active_console_session_id();
         sid != 0xFFFF_FFFF && cur != 0xFFFF_FFFF && cur != sid
     });
     let should_lock = ACTIVE_QV_SESSIONS.load(Ordering::SeqCst) <= 1
         && crate::config::load_config().host.quickview_lock_on_disconnect;
-    if should_lock && console_session_switched {
-        span.mark("win_skip_lock_session_switched");
-        (callbacks.on_log)(
-            "检测到控制台会话切换（锁屏解锁恢复用户会话），跳过断开自动锁屏以便客户端重连"
-                .to_string(),
-        );
+    if should_lock && (console_session_switched || host_requested_reconnect) {
+        if host_requested_reconnect {
+            span.mark("win_skip_lock_reconnect_needed");
+            (callbacks.on_log)(
+                "检测到登录后显示拓扑变更，跳过断开自动锁屏以便客户端无缝重连".to_string(),
+            );
+        } else {
+            span.mark("win_skip_lock_session_switched");
+            (callbacks.on_log)(
+                "检测到控制台会话切换（锁屏解锁恢复用户会话），跳过断开自动锁屏以便客户端重连"
+                    .to_string(),
+            );
+        }
         child.graceful_stop(Duration::from_millis(2500)).await;
         if use_virtual_display {
             tokio::time::sleep(Duration::from_millis(350)).await;

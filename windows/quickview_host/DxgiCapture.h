@@ -6,11 +6,15 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <vector>
 #include "DesktopSwitch.h"
 
+#ifndef DXGI_ERROR_MODE_CHANGE_IN_PROGRESS
+#define DXGI_ERROR_MODE_CHANGE_IN_PROGRESS ((HRESULT)0x887A0025L)
+#endif
 #ifndef DXGI_ERROR_SESSION_DISCONNECTED
-#define DXGI_ERROR_SESSION_DISCONNECTED ((HRESULT)0x887A0025L)
+#define DXGI_ERROR_SESSION_DISCONNECTED ((HRESULT)0x887A0028L)
 #endif
 
 namespace quickview_host {
@@ -35,6 +39,9 @@ class DxgiCapture {
     ULONGLONG lastDxgiRetryMs_ = 0;
     DWORD processSessionId_ = 0;
     bool startedOnConsole_ = false;
+    std::function<bool()> onTopologyLost_;
+    int consecutiveDupFail_ = 0;
+    bool needsReconnect_ = false;
     HDC screenDc_ = nullptr;
     HDC memDc_ = nullptr;
     HBITMAP dib_ = nullptr;
@@ -66,9 +73,16 @@ class DxgiCapture {
         return screenDc_ && memDc_ && dib_ && dibBits_;
     }
 
-    void captureGdiIntoFrameTex(bool &hasNewFrame, std::vector<BYTE> &outCursorQvc1) {
+    bool captureGdiIntoFrameTex(bool &hasNewFrame, std::vector<BYTE> &outCursorQvc1) {
+        int curScrW = GetSystemMetrics(SM_CXSCREEN);
+        int curScrH = GetSystemMetrics(SM_CYSCREEN);
+        if (curScrW < int(width_) || curScrH < int(height_)) {
+            fprintf(stderr, "DxgiCapture GDI primary screen %dx%d < capture %ux%u, skipping splice\n",
+                    curScrW, curScrH, width_, height_);
+            return false;
+        }
         if (!ensureGdiSurfaces())
-            return;
+            return true;
         HGDIOBJ old = SelectObject(memDc_, dib_);
         BOOL ok = BitBlt(memDc_, 0, 0, int(width_), int(height_), screenDc_, originX_, originY_, SRCCOPY | CAPTUREBLT);
         SelectObject(memDc_, old);
@@ -90,33 +104,90 @@ class DxgiCapture {
                 outCursorQvc1 = std::move(next);
             }
         }
+        return true;
+    }
+
+    bool refreshOutputOnCurrentDevice() {
+        if (!device_)
+            return false;
+        ComPtr<IDXGIDevice> dxgiDev;
+        ComPtr<IDXGIAdapter> adapter;
+        if (FAILED(device_.As(&dxgiDev)) || !dxgiDev || FAILED(dxgiDev->GetAdapter(&adapter)) || !adapter)
+            return false;
+        ComPtr<IDXGIOutput1> firstAttached;
+        for (UINT oi = 0;; ++oi) {
+            ComPtr<IDXGIOutput> out;
+            if (adapter->EnumOutputs(oi, &out) == DXGI_ERROR_NOT_FOUND)
+                break;
+            DXGI_OUTPUT_DESC od{};
+            if (FAILED(out->GetDesc(&od)) || !od.AttachedToDesktop)
+                continue;
+            ComPtr<IDXGIOutput1> out1;
+            if (FAILED(out.As(&out1)))
+                continue;
+            if (od.DesktopCoordinates.left == 0 && od.DesktopCoordinates.top == 0) {
+                output1_ = out1;
+                return true;
+            }
+            if (!firstAttached)
+                firstAttached = out1;
+        }
+        if (firstAttached) {
+            output1_ = firstAttached;
+            return true;
+        }
+        return false;
     }
 
     bool recreateDuplication(bool *shouldExit = nullptr) {
         dup_.Reset();
+        if (onTopologyLost_ && onTopologyLost_()) {
+            refreshOutputOnCurrentDevice();
+        }
         if (!output1_)
             return false;
-        if (shouldExit) {
-            DXGI_OUTPUT_DESC od{};
-            if (SUCCEEDED(output1_->GetDesc(&od))) {
-                UINT nw = UINT(od.DesktopCoordinates.right - od.DesktopCoordinates.left) & ~1u;
-                UINT nh = UINT(od.DesktopCoordinates.bottom - od.DesktopCoordinates.top) & ~1u;
-                if (nw >= 200 && nh >= 200 && (nw != width_ || nh != height_)) {
+        DXGI_OUTPUT_DESC od{};
+        if (FAILED(output1_->GetDesc(&od)) || !od.AttachedToDesktop) {
+            refreshOutputOnCurrentDevice();
+        }
+        if (output1_ && SUCCEEDED(output1_->GetDesc(&od))) {
+            UINT nw = UINT(od.DesktopCoordinates.right - od.DesktopCoordinates.left) & ~1u;
+            UINT nh = UINT(od.DesktopCoordinates.bottom - od.DesktopCoordinates.top) & ~1u;
+            if (!od.AttachedToDesktop || (nw >= 200 && nh >= 200 && (nw != width_ || nh != height_))) {
+                needsReconnect_ = true;
+                if (shouldExit)
                     *shouldExit = true;
-                    return false;
-                }
+                return false;
             }
         }
         HRESULT hr = output1_->DuplicateOutput(device_.Get(), &dup_);
-        if (FAILED(hr)) {
-            fprintf(stderr, "DxgiCapture DuplicateOutput hr=0x%08lx\n", hr);
-            if (hr == DXGI_ERROR_SESSION_DISCONNECTED) {
-                fprintf(stderr, "DxgiCapture session disconnected (0x%08lx), exiting\n", hr);
-                if (shouldExit)
-                    *shouldExit = true;
-            }
+        if (SUCCEEDED(hr) && dup_) {
+            consecutiveDupFail_ = 0;
+            return true;
         }
-        return SUCCEEDED(hr) && dup_;
+        dup_.Reset();
+        fprintf(stderr, "DxgiCapture DuplicateOutput hr=0x%08lx\n", hr);
+        if (hr == DXGI_ERROR_SESSION_DISCONNECTED) {
+            fprintf(stderr, "DxgiCapture session disconnected (0x%08lx), exiting\n", hr);
+            if (shouldExit)
+                *shouldExit = true;
+            return false;
+        }
+        ++consecutiveDupFail_;
+        if (hr == DXGI_ERROR_MODE_CHANGE_IN_PROGRESS ||
+            hr == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE ||
+            hr == DXGI_ERROR_ACCESS_LOST ||
+            hr == E_ACCESSDENIED) {
+            refreshOutputOnCurrentDevice();
+        }
+        if (consecutiveDupFail_ >= 3) {
+            fprintf(stderr, "DxgiCapture persistent DuplicateOutput failure (%d), requesting clean reconnect\n",
+                    consecutiveDupFail_);
+            needsReconnect_ = true;
+            if (shouldExit)
+                *shouldExit = true;
+        }
+        return false;
     }
 
     static std::vector<BYTE> cursorHandleToQvc1(HCURSOR hCur) {
@@ -402,6 +473,8 @@ public:
     int originX() const { return originX_; }
     int originY() const { return originY_; }
     bool isGdi() const { return useGdi_; }
+    void setOnTopologyLost(std::function<bool()> cb) { onTopologyLost_ = std::move(cb); }
+    bool needsReconnect() const { return needsReconnect_; }
 
     std::vector<BYTE> initialCursor() {
         if (lastQvc1_.empty())
@@ -430,6 +503,8 @@ public:
             if (syncThreadToInputDesktop(captureDesk_, captureDeskName_)) {
                 releaseGdiDc();
                 if (!useGdi_) {
+                    if (onTopologyLost_)
+                        onTopologyLost_();
                     bool shouldExit = false;
                     if (recreateDuplication(&shouldExit)) {
                         tempGdiFallback_ = false;
@@ -457,7 +532,10 @@ public:
                 }
             }
             if (tempGdiFallback_) {
-                captureGdiIntoFrameTex(hasNewFrame, outCursorQvc1);
+                if (!captureGdiIntoFrameTex(hasNewFrame, outCursorQvc1)) {
+                    needsReconnect_ = true;
+                    return false;
+                }
                 Sleep(16);
                 return true;
             }
@@ -468,7 +546,10 @@ public:
                 if (shouldExit)
                     return false;
                 tempGdiFallback_ = true;
-                captureGdiIntoFrameTex(hasNewFrame, outCursorQvc1);
+                if (!captureGdiIntoFrameTex(hasNewFrame, outCursorQvc1)) {
+                    needsReconnect_ = true;
+                    return false;
+                }
                 Sleep(16);
                 return true;
             }

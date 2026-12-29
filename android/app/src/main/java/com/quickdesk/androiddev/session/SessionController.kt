@@ -174,7 +174,9 @@ internal class SessionController(
     private val retryRunnable = Runnable {
         val params = activeParams ?: return@Runnable
         if (!inSession || !reconnecting) return@Runnable
-        val (w, h, scale) = desktop.beginSessionSpec()
+        val (w, h, scale) = desktop.beginSessionSpec(
+            isQuickView = params.protocol == DeviceEntry.PROTO_QUICKVIEW
+        )
         val prevRx = RdpBridge.rxBytes()
         val prevTx = RdpBridge.txBytes()
         val started = if (params.protocol == DeviceEntry.PROTO_QUICKVIEW) {
@@ -239,7 +241,7 @@ internal class SessionController(
         isMac: Boolean = false
     ): Boolean {
         desktop.visibility = View.VISIBLE
-        val (w, h, scale) = desktop.beginSessionSpec()
+        val (w, h, scale) = desktop.beginSessionSpec(isQuickView = true)
         if (!RdpBridge.startQuickView(relay, w, h, scale, bitrateKbps)) {
             desktop.visibility = View.GONE
             return false

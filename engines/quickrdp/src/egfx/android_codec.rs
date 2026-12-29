@@ -642,7 +642,7 @@ mod ndk_impl {
     const INFO_OUTPUT_FORMAT_CHANGED: isize = -2;
     const INFO_OUTPUT_BUFFERS_CHANGED: isize = -3;
 
-    const INPUT_TIMEOUT_US: i64 = 2_000;
+    const INPUT_TIMEOUT_US: i64 = 5_000;
     const OUTPUT_POLL_US: i64 = 500;
     const DECODE_DEADLINE: Duration = Duration::from_millis(120);
     const PTS_STEP_US: u64 = 16_667;
@@ -804,10 +804,10 @@ mod ndk_impl {
             }
 
             let mut input_idx = -1isize;
-            for _ in 0..5 {
+            for _ in 0..20 {
                 // SAFETY: `codec` 有效。
                 input_idx = unsafe { AMediaCodec_dequeueInputBuffer(codec, INPUT_TIMEOUT_US) };
-                if input_idx >= 0 {
+                if input_idx >= 0 || input_idx < INFO_TRY_AGAIN_LATER {
                     break;
                 }
                 drain_nonblocking_for(codec, &mut self.output_format);
@@ -1439,6 +1439,48 @@ mod ndk_impl {
             }
         }
 
+        fn drain_surface_outputs(
+            codec: *mut AMediaCodec,
+            output_format: &mut YuvOutputFormat,
+            pending_submitted: &mut VecDeque<Instant>,
+            frames_decoded: &mut u64,
+        ) {
+            if codec.is_null() {
+                return;
+            }
+            let mut latest: Option<usize> = None;
+            loop {
+                let mut info = AMediaCodecBufferInfo {
+                    offset: 0,
+                    size: 0,
+                    presentation_time_us: 0,
+                    flags: 0,
+                };
+                let out_idx = unsafe { AMediaCodec_dequeueOutputBuffer(codec, &mut info, 0) };
+                if out_idx >= 0 {
+                    pending_submitted.pop_front();
+                    let is_frame = (info.flags & (2 | 4)) == 0;
+                    if is_frame {
+                        if let Some(prev) = latest.replace(out_idx as usize) {
+                            unsafe { AMediaCodec_releaseOutputBuffer(codec, prev, false) };
+                        }
+                    } else {
+                        unsafe { AMediaCodec_releaseOutputBuffer(codec, out_idx as usize, false) };
+                    }
+                } else if out_idx == INFO_OUTPUT_FORMAT_CHANGED {
+                    update_output_format_for(codec, output_format);
+                } else if out_idx == INFO_OUTPUT_BUFFERS_CHANGED {
+                    continue;
+                } else {
+                    break;
+                }
+            }
+            if let Some(idx) = latest {
+                unsafe { AMediaCodec_releaseOutputBuffer(codec, idx, true) };
+                *frames_decoded += 1;
+            }
+        }
+
         pub fn submit(&mut self, data: &[u8]) -> DecoderResult<()> {
             if self.codec.is_null() {
                 return Err(DecoderError::msg("Surface AMediaCodec is closed"));
@@ -1454,12 +1496,17 @@ mod ndk_impl {
             }
 
             let mut input_idx = -1isize;
-            for _ in 0..5 {
+            for _ in 0..24 {
                 input_idx = unsafe { AMediaCodec_dequeueInputBuffer(self.codec, INPUT_TIMEOUT_US) };
-                if input_idx >= 0 {
+                if input_idx >= 0 || input_idx < INFO_TRY_AGAIN_LATER {
                     break;
                 }
-                drain_nonblocking_for(self.codec, &mut self.output_format);
+                Self::drain_surface_outputs(
+                    self.codec,
+                    &mut self.output_format,
+                    &mut self.pending_submitted,
+                    &mut self.frames_decoded,
+                );
             }
             if input_idx < 0 {
                 return Err(DecoderError::msg(format!(

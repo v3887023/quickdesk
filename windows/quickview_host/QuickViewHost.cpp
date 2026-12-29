@@ -33,6 +33,7 @@ namespace quickview_host {
 static std::atomic<bool> g_stopping{false};
 static SOCKET g_client = INVALID_SOCKET;
 static std::mutex g_sendLock;
+static constexpr int kExitCodeReconnectNeeded = 42;
 
 static bool sendAll(const void *data, size_t len) {
     std::lock_guard<std::mutex> guard(g_sendLock);
@@ -229,6 +230,16 @@ static LRESULT CALLBACK clipWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         sendHostClipboard(hwnd);
         return 0;
     }
+    if (msg == WM_QUERYENDSESSION) {
+        return TRUE;
+    }
+    if (msg == WM_ENDSESSION) {
+        if (wp != 0) {
+            g_stopping.store(true, std::memory_order_relaxed);
+            PostQuitMessage(0);
+        }
+        return 0;
+    }
     if (msg == WM_TIMER) {
         if (g_clipCtx.privacy)
             g_clipCtx.privacy->refreshBounds();
@@ -405,6 +416,9 @@ int wmain(int argc, wchar_t **argv) {
             exitCode = 1;
             break;
         }
+        capture.setOnTopologyLost([&]() {
+            return vddGuard && vddGuard->ensureVirtualOnlyActive();
+        });
         H264Encoder encoder;
         if (!encoder.init(capture.device(), capture.context(), capture.width(), capture.height(), bitrateKbps)) {
             fprintf(stderr, "H264Encoder init failed\n");
@@ -498,6 +512,8 @@ int wmain(int argc, wchar_t **argv) {
             }
             winInput.detachInputThread();
             g_stopping.store(true, std::memory_order_relaxed);
+        if (capture.needsReconnect())
+            exitCode = kExitCodeReconnectNeeded;
         });
 
         bool fineTimer = timeBeginPeriod(1) == TIMERR_NOERROR;
@@ -517,6 +533,8 @@ int wmain(int argc, wchar_t **argv) {
         };
         if (!sendLockStateIfChanged(capture.isLockScreenDesktop() ? 1 : 0)) {
             g_stopping.store(true, std::memory_order_relaxed);
+        if (capture.needsReconnect())
+            exitCode = kExitCodeReconnectNeeded;
         }
 
         while (!g_stopping.load(std::memory_order_relaxed)) {
@@ -566,6 +584,8 @@ int wmain(int argc, wchar_t **argv) {
         }
 
         g_stopping.store(true, std::memory_order_relaxed);
+        if (capture.needsReconnect())
+            exitCode = kExitCodeReconnectNeeded;
         if (fineTimer)
             timeEndPeriod(1);
         audio.stop();

@@ -36,6 +36,10 @@ class VirtualDisplayGuard {
     std::thread heartbeatThread_;
     bool active_ = false;
     bool physicalDisconnected_ = false;
+    UINT reqW_ = 0;
+    UINT reqH_ = 0;
+    int reqDpiPct_ = 0;
+    bool forceVirtualOnly_ = false;
     std::vector<DISPLAYCONFIG_PATH_INFO> origPaths_;
     std::vector<DISPLAYCONFIG_MODE_INFO> origModes_;
     HDESK ccdDesk_ = nullptr;
@@ -330,6 +334,8 @@ class VirtualDisplayGuard {
                     modes.push_back(cand);
             }
             int idx = DisplayModeGuard::pickBestRefreshIndex(modes, reqW, reqH, cur.dmBitsPerPel, 60);
+            if (idx < 0)
+                idx = DisplayModeGuard::pickNearestModeIndex(modes, reqW, reqH, cur.dmBitsPerPel, 60);
             if (idx >= 0) {
                 DEVMODEW target = modes[size_t(idx)];
                 target.dmSize = sizeof(target);
@@ -339,8 +345,8 @@ class VirtualDisplayGuard {
                         DISP_CHANGE_SUCCESSFUL &&
                     ChangeDisplaySettingsExW(mi.szDevice, &target, nullptr, 0, nullptr) ==
                         DISP_CHANGE_SUCCESSFUL) {
-                    appliedW = reqW;
-                    appliedH = reqH;
+                    appliedW = target.dmPelsWidth;
+                    appliedH = target.dmPelsHeight;
                 }
             }
         }
@@ -483,7 +489,8 @@ class VirtualDisplayGuard {
     }
 
 public:
-    VirtualDisplayGuard(UINT reqW, UINT reqH, int reqDpiPct, bool forceVirtualOnly) {
+    VirtualDisplayGuard(UINT reqW, UINT reqH, int reqDpiPct, bool forceVirtualOnly)
+        : reqW_(reqW), reqH_(reqH), reqDpiPct_(reqDpiPct), forceVirtualOnly_(forceVirtualOnly) {
         syncDesktop();
         fprintf(stderr, "VirtualDisplayGuard desktop=%ls\n", ccdDeskName_.c_str());
         queryActiveConfig(origPaths_, origModes_);
@@ -555,6 +562,41 @@ public:
         active_ = true;
         fprintf(stderr, "VirtualDisplayGuard enabled idx=%d %ux%u@%d%%\n",
                 displayIdx_, appliedW, appliedH, reqDpiPct);
+    }
+
+    static bool hasActivePhysicalDisplays() {
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+        if (!queryActiveConfig(paths, modes))
+            return false;
+        return std::any_of(paths.begin(), paths.end(), [](const auto &p) { return !isVirtualTarget(p); });
+    }
+
+    bool ensureVirtualOnlyActive() {
+        if (!active_ || !physicalDisconnected_)
+            return false;
+        syncDesktop();
+        if (!hasActivePhysicalDisplays())
+            return false;
+        fprintf(stderr, "VirtualDisplayGuard physical displays re-enabled on %ls, re-applying virtual-only\n",
+                ccdDeskName_.c_str());
+        DISPLAYCONFIG_PATH_INFO vddPath{};
+        if (!findVirtualTargetPath(vddPath)) {
+            fprintf(stderr, "VirtualDisplayGuard ensureVirtualOnlyActive: virtual target missing\n");
+            return false;
+        }
+        if (!applyVirtualOnlyTopology(vddPath, reqW_, reqH_))
+            return false;
+        Sleep(350);
+        UINT appliedW = 0, appliedH = 0;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (applyPrimaryModeAndDpi(reqW_, reqH_, reqDpiPct_, appliedW, appliedH) &&
+                appliedW > 0 && appliedH > 0) {
+                break;
+            }
+            Sleep(120);
+        }
+        return true;
     }
 
     bool isActive() const { return active_; }

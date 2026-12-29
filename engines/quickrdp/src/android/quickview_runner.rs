@@ -25,6 +25,7 @@ use crate::egfx::AndroidSurfaceH264Decoder;
 use crate::input::InputMessage;
 
 const ANDROID_RELAY_AUTO_BITRATE_KBPS: i32 = 6000;
+const ANDROID_LAN_AUTO_BITRATE_KBPS: i32 = 16000;
 const FLAG_AUDIO: u32 = 0x8000_0000;
 const FLAG_CURSOR: u32 = 0x4000_0000;
 const FLAG_CLIP_TEXT: u32 = 0x2000_0000;
@@ -337,10 +338,13 @@ fn run_inner(
 
     let _ = reader.set_read_timeout(Some(Duration::from_millis(20)));
     let is_relay = mode_label == "中继";
-    if bitrate_kbps == 0 && is_relay {
-        state
-            .qv_bitrate_kbps
-            .store(ANDROID_RELAY_AUTO_BITRATE_KBPS, Ordering::Relaxed);
+    if bitrate_kbps == 0 {
+        let target = if is_relay {
+            ANDROID_RELAY_AUTO_BITRATE_KBPS
+        } else {
+            ANDROID_LAN_AUTO_BITRATE_KBPS
+        };
+        state.qv_bitrate_kbps.store(target, Ordering::Relaxed);
     }
     let mut writer = reader.try_clone()?;
     let writer_state = Arc::clone(state);
@@ -450,8 +454,12 @@ fn run_inner(
                 }
                 let req_br = writer_state.qv_bitrate_kbps.swap(-1, Ordering::Relaxed);
                 if req_br >= 0 {
-                    let effective = if req_br == 0 && is_relay {
-                        ANDROID_RELAY_AUTO_BITRATE_KBPS
+                    let effective = if req_br == 0 {
+                        if is_relay {
+                            ANDROID_RELAY_AUTO_BITRATE_KBPS
+                        } else {
+                            ANDROID_LAN_AUTO_BITRATE_KBPS
+                        }
                     } else {
                         req_br
                     };

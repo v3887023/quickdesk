@@ -45,6 +45,8 @@ pub struct HostConfig {
     pub quickview_lock_on_disconnect: bool,
     #[serde(default)]
     pub quickview_virtual_display: bool,
+    #[serde(default)]
+    pub quickview_sync_dpi: bool,
 }
 
 impl Default for HostConfig {
@@ -60,6 +62,7 @@ impl Default for HostConfig {
             quickview_privacy_screen: false,
             quickview_lock_on_disconnect: false,
             quickview_virtual_display: false,
+            quickview_sync_dpi: false,
         }
     }
 }

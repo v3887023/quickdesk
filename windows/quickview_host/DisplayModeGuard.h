@@ -49,6 +49,47 @@ public:
         return bestIdx;
     }
 
+    static int pickNearestModeIndex(const std::vector<DEVMODEW> &modes, UINT targetW, UINT targetH,
+                                    DWORD curBpp, DWORD curHz) {
+        if (targetW == 0 || targetH == 0)
+            return -1;
+        DWORD capHz = std::max<DWORD>(curHz, 60);
+        double targetAspect = double(targetW) / double(targetH);
+        bool anyWithin = false;
+        for (const auto &m : modes) {
+            if (m.dmBitsPerPel == curBpp && m.dmPelsWidth <= targetW && m.dmPelsHeight <= targetH &&
+                m.dmPelsWidth >= 800 && m.dmPelsHeight >= 600) {
+                anyWithin = true;
+                break;
+            }
+        }
+        int bestIdx = -1;
+        double bestScore = 1e18;
+        DWORD bestHz = 0;
+        for (size_t i = 0; i < modes.size(); ++i) {
+            const auto &m = modes[i];
+            if (m.dmBitsPerPel != curBpp || m.dmPelsWidth < 800 || m.dmPelsHeight < 600)
+                continue;
+            if (anyWithin && (m.dmPelsWidth > targetW || m.dmPelsHeight > targetH))
+                continue;
+            double aspect = double(m.dmPelsWidth) / double(m.dmPelsHeight);
+            double dw = std::abs(double(m.dmPelsWidth) - double(targetW)) / double(targetW);
+            double dh = std::abs(double(m.dmPelsHeight) - double(targetH)) / double(targetH);
+            double da = std::abs(aspect - targetAspect) / targetAspect;
+            double score = dw + dh + da * 1.5;
+            bool m60 = m.dmDisplayFrequency >= 60;
+            DWORD mc = m.dmDisplayFrequency <= capHz ? m.dmDisplayFrequency : 0;
+            if (bestIdx < 0 || score + 1e-6 < bestScore ||
+                (std::abs(score - bestScore) <= 1e-6 &&
+                 ((m60 && bestHz < 60) || (m60 == (bestHz >= 60) && mc > bestHz)))) {
+                bestIdx = int(i);
+                bestScore = score;
+                bestHz = m.dmDisplayFrequency;
+            }
+        }
+        return bestIdx;
+    }
+
     static int dpiRelToPct(int minRel, int rel) {
         static constexpr int kLadder[12] = {100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500};
         int idx = rel - minRel;
