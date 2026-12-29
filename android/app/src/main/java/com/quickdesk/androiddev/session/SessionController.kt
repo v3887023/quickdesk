@@ -107,7 +107,7 @@ internal class SessionController(
                         val checkNum = autoDetectTicks / 3
                         if (checkNum > 50) {
                             autoDetectDone = true
-                        } else if (isWindowsPasswordBoxVisible()) {
+                        } else if (analyzeWindowsLockScreen().hasPasswordBox) {
                             autoDetectHits += 1
                             if (autoDetectHits >= 2) {
                                 autoDetectDone = true
@@ -313,11 +313,13 @@ internal class SessionController(
         autoDetectDone = true
     }
 
-    private fun isWindowsPasswordBoxVisible(): Boolean {
-        val frame = desktop.captureAnalysisFrame() ?: return false
-        val (bmp, norm) = frame
+    private fun analyzeWindowsLockScreen(): LockScreenState {
+        val bmp = desktop.captureAnalysisFrame() ?: return LockScreenState(
+            blurredFlanks = false,
+            hasPasswordBox = false
+        )
         return try {
-            LockScreenDetector.detectWindowsPasswordBox(bmp, norm)
+            LockScreenDetector.analyzeWindowsLockScreen(bmp)
         } finally {
             bmp.recycle()
         }
@@ -365,7 +367,7 @@ internal class SessionController(
             }
             runUnlockStep(token, 1600L) {
                 quickUnlockBusy = false
-                if (!isWindowsPasswordBoxVisible()) {
+                if (!analyzeWindowsLockScreen().hasPasswordBox) {
                     hud.showQuickLoginBanner(false)
                 } else {
                     hud.showQuickLoginBanner(true, busy = false, label = "重试登录")
@@ -389,28 +391,34 @@ internal class SessionController(
         }
 
         if (isRetry) {
+            val state = analyzeWindowsLockScreen()
             hud.showQuickLoginBanner(true, busy = true, label = "正在登录…")
             runUnlockStep(token, 0L) {
                 RdpBridge.key(0x01, true)
                 RdpBridge.key(0x01, false)
             }
-            runUnlockStep(token, 120L) {
-                RdpBridge.key(0x39, true)
-                RdpBridge.key(0x39, false)
+            val inputBaseDelay = if (!state.blurredFlanks) {
+                runUnlockStep(token, 120L) {
+                    RdpBridge.key(0x39, true)
+                    RdpBridge.key(0x39, false)
+                }
+                650L
+            } else {
+                250L
             }
-            runUnlockStep(token, 650L) { RdpBridge.shortcut(0x1D, 0x1E) }
-            runUnlockStep(token, 720L) {
+            runUnlockStep(token, inputBaseDelay) { RdpBridge.shortcut(0x1D, 0x1E) }
+            runUnlockStep(token, inputBaseDelay + 70L) {
                 RdpBridge.key(0x0E, true)
                 RdpBridge.key(0x0E, false)
             }
-            runUnlockStep(token, 800L) { RdpBridge.text(password) }
-            runUnlockStep(token, 920L) {
+            runUnlockStep(token, inputBaseDelay + 150L) { RdpBridge.text(password) }
+            runUnlockStep(token, inputBaseDelay + 270L) {
                 RdpBridge.key(0x1C, true)
                 RdpBridge.key(0x1C, false)
             }
-            runUnlockStep(token, 2200L) {
+            runUnlockStep(token, inputBaseDelay + 1550L) {
                 quickUnlockBusy = false
-                if (!isWindowsPasswordBoxVisible()) {
+                if (!analyzeWindowsLockScreen().hasPasswordBox) {
                     hud.showQuickLoginBanner(false)
                 } else {
                     hud.showQuickLoginBanner(true, busy = false, label = "重试登录")
@@ -419,38 +427,51 @@ internal class SessionController(
             return
         }
 
-        if (isWindowsPasswordBoxVisible()) {
+        val initial = analyzeWindowsLockScreen()
+        if (initial.hasPasswordBox) {
             submitPasswordAndVerify(token, password, isMac = false, statusLabel = "正在登录…")
             return
         }
 
         hud.showQuickLoginBanner(true, busy = true, label = "等待密码框…")
-        runUnlockStep(token, 0L) {
-            RdpBridge.key(0x39, true)
-            RdpBridge.key(0x39, false)
+        if (!initial.blurredFlanks) {
+            runUnlockStep(token, 0L) {
+                RdpBridge.key(0x39, true)
+                RdpBridge.key(0x39, false)
+            }
         }
-        fun pollWait(step: Int) {
+        fun pollWait(step: Int, blurredTicks: Int) {
             runUnlockStep(token, 150L) {
-                if (isWindowsPasswordBoxVisible()) {
+                val st = analyzeWindowsLockScreen()
+                if (st.hasPasswordBox) {
                     runUnlockStep(token, 150L) {
                         submitPasswordAndVerify(token, password, isMac = false, statusLabel = "正在登录…")
                     }
                     return@runUnlockStep
                 }
-                if (step == 8 || step == 16) {
-                    RdpBridge.key(0x39, true)
-                    RdpBridge.key(0x39, false)
+                val nextBlurred = if (st.blurredFlanks) {
+                    blurredTicks + 1
+                } else {
+                    if (step == 8 || step == 16) {
+                        RdpBridge.key(0x39, true)
+                        RdpBridge.key(0x39, false)
+                    }
+                    0
+                }
+                if (nextBlurred >= 5) {
+                    submitPasswordAndVerify(token, password, isMac = false, statusLabel = "正在登录…")
+                    return@runUnlockStep
                 }
                 if (step >= 34) {
                     quickUnlockBusy = false
                     hud.showQuickLoginBanner(true, busy = false, label = "重试登录")
                     Toast.makeText(context, "未检测到密码框，可点击重试登录", Toast.LENGTH_SHORT).show()
                 } else {
-                    pollWait(step + 1)
+                    pollWait(step + 1, nextBlurred)
                 }
             }
         }
-        pollWait(1)
+        pollWait(1, if (initial.blurredFlanks) 1 else 0)
     }
 
     fun sendClipboardToRemote() {

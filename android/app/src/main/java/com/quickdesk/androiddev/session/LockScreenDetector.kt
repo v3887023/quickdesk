@@ -1,29 +1,25 @@
 package com.quickdesk.androiddev.session
 
 import android.graphics.Bitmap
-import android.graphics.RectF
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
+internal data class LockScreenState(
+    val blurredFlanks: Boolean,
+    val hasPasswordBox: Boolean
+)
+
 /**
- * Lightweight pixel-based detector for the Windows lock-screen password input box
- * inside the rendered desktop region (`imageArea` normalized to the analysis bitmap).
+ * Lightweight pixel-based detector for the Windows lock-screen blurred LogonUI state
+ * and centered password input box inside the raw desktop buffer (`TextureView.getBitmap`).
  */
 internal object LockScreenDetector {
 
-    fun detectWindowsPasswordBox(bitmap: Bitmap, desktopNormRect: RectF): Boolean {
+    fun analyzeWindowsLockScreen(bitmap: Bitmap): LockScreenState {
         val bw = bitmap.width
         val bh = bitmap.height
-        if (bw <= 0 || bh <= 0) return false
-
-        val x0 = (desktopNormRect.left * bw).toInt().coerceIn(0, bw - 1)
-        val y0 = (desktopNormRect.top * bh).toInt().coerceIn(0, bh - 1)
-        val x1 = (desktopNormRect.right * bw).toInt().coerceIn(x0 + 1, bw)
-        val y1 = (desktopNormRect.bottom * bh).toInt().coerceIn(y0 + 1, bh)
-        val dw = x1 - x0
-        val dh = y1 - y0
-        if (dw < 80 || dh < 50) return false
+        if (bw < 80 || bh < 50) return LockScreenState(blurredFlanks = false, hasPasswordBox = false)
 
         val pixels = IntArray(bw * bh)
         bitmap.getPixels(pixels, 0, bw, 0, 0, bw, bh)
@@ -42,15 +38,15 @@ internal object LockScreenDetector {
             return max(r, max(g, b)) - min(r, min(g, b))
         }
 
-        fun isBrightNeutral(px: Int): Boolean = luma(px) >= 200 && sat(px) <= 42
+        fun isBrightNeutral(px: Int): Boolean = luma(px) >= 195 && sat(px) <= 45
 
         // 1. Flank blur check: Windows logon screen blurs the background on both flanks.
-        val fy0 = (y0 + (dh * 0.22f).toInt()).coerceIn(y0, y1 - 2)
-        val fy1 = (y0 + (dh * 0.78f).toInt()).coerceIn(fy0 + 1, y1 - 1)
-        val lx0 = (x0 + (dw * 0.06f).toInt()).coerceIn(x0, x1 - 2)
-        val lx1 = (x0 + (dw * 0.28f).toInt()).coerceIn(lx0 + 1, x1 - 1)
-        val rx0 = (x0 + (dw * 0.72f).toInt()).coerceIn(x0, x1 - 2)
-        val rx1 = (x0 + (dw * 0.94f).toInt()).coerceIn(rx0 + 1, x1 - 1)
+        val fy0 = (bh * 0.22f).toInt().coerceIn(0, bh - 2)
+        val fy1 = (bh * 0.78f).toInt().coerceIn(fy0 + 1, bh - 1)
+        val lx0 = (bw * 0.06f).toInt().coerceIn(0, bw - 2)
+        val lx1 = (bw * 0.28f).toInt().coerceIn(lx0 + 1, bw - 1)
+        val rx0 = (bw * 0.72f).toInt().coerceIn(0, bw - 2)
+        val rx1 = (bw * 0.94f).toInt().coerceIn(rx0 + 1, bw - 1)
 
         var flankGradSum = 0L
         var flankSharp = 0
@@ -74,22 +70,25 @@ internal object LockScreenDetector {
         sampleFlank(lx0, lx1)
         sampleFlank(rx0, rx1)
 
-        if (flankCount <= 0) return false
+        if (flankCount <= 0) return LockScreenState(blurredFlanks = false, hasPasswordBox = false)
         val meanFlankGrad = flankGradSum.toFloat() / flankCount
         val sharpFlankRatio = flankSharp.toFloat() / flankCount
-        if (meanFlankGrad > 10.0f || sharpFlankRatio > 0.06f) return false
+        val blurredFlanks = meanFlankGrad <= 10.0f && sharpFlankRatio <= 0.06f
+        if (!blurredFlanks) {
+            return LockScreenState(blurredFlanks = false, hasPasswordBox = false)
+        }
 
-        // 2. Centered horizontal white password box search.
-        val sy0 = (y0 + (dh * 0.46f).toInt()).coerceIn(y0, y1 - 1)
-        val sy1 = (y0 + (dh * 0.74f).toInt()).coerceIn(sy0 + 1, y1)
-        val sx0 = (x0 + (dw * 0.25f).toInt()).coerceIn(x0, x1 - 1)
-        val sx1 = (x0 + (dw * 0.75f).toInt()).coerceIn(sx0 + 1, x1)
+        // 2. Dot-tolerant centered horizontal white password box search.
+        val sy0 = (bh * 0.44f).toInt().coerceIn(0, bh - 1)
+        val sy1 = (bh * 0.76f).toInt().coerceIn(sy0 + 1, bh)
+        val sx0 = (bw * 0.22f).toInt().coerceIn(0, bw - 1)
+        val sx1 = (bw * 0.78f).toInt().coerceIn(sx0 + 1, bw)
 
-        val maxGap = max(3, (dw * 0.03f).toInt())
-        val minSpanW = max(14, (dw * 0.10f).toInt())
-        val maxSpanW = (dw * 0.34f).toInt()
-        val minBandH = max(2, (dh * 0.015f).toInt())
-        val maxBandH = max(12, (dh * 0.085f).toInt())
+        val maxGap = max(6, (bw * 0.06f).toInt())
+        val minSpanW = max(14, (bw * 0.09f).toInt())
+        val maxSpanW = (bw * 0.38f).toInt()
+        val minBandH = 2
+        val maxBandH = max(14, (bh * 0.10f).toInt())
 
         val rowHasMatch = BooleanArray(sy1 - sy0)
         val rowLeft = IntArray(sy1 - sy0)
@@ -128,15 +127,8 @@ internal object LockScreenDetector {
                         if (isBrightNeutral(pixels[rowOff + px])) brightCount++
                     }
                     val ratio = brightCount.toFloat() / spanW
-                    val qStart = lastBright - max(1, spanW / 4) + 1
-                    var qBright = 0
-                    val qLen = lastBright - qStart + 1
-                    for (px in qStart..lastBright) {
-                        if (isBrightNeutral(pixels[rowOff + px])) qBright++
-                    }
-                    val qRatio = qBright.toFloat() / max(1, qLen)
-                    val centerNorm = ((start + lastBright) * 0.5f - x0) / dw
-                    if (ratio >= 0.58f && qRatio >= 0.70f && abs(centerNorm - 0.5f) <= 0.07f) {
+                    val centerNorm = ((start + lastBright) * 0.5f) / bw
+                    if (ratio >= 0.42f && abs(centerNorm - 0.5f) <= 0.08f) {
                         if (spanW > bestW) {
                             bestW = spanW
                             bestL = start
@@ -155,7 +147,7 @@ internal object LockScreenDetector {
             }
         }
 
-        // Group consecutive matching rows into vertical bands and test 4-sided contrast.
+        // Group matching rows into vertical bands, allowing up to 1 non-matching middle row (dots).
         var i = 0
         while (i < rowHasMatch.size) {
             if (!rowHasMatch[i]) {
@@ -165,17 +157,26 @@ internal object LockScreenDetector {
             var j = i
             var sumL = 0
             var sumR = 0
-            while (j < rowHasMatch.size && rowHasMatch[j]) {
-                sumL += rowLeft[j]
-                sumR += rowRight[j]
-                j++
+            var matchedRows = 0
+            while (j < rowHasMatch.size) {
+                if (rowHasMatch[j]) {
+                    sumL += rowLeft[j]
+                    sumR += rowRight[j]
+                    matchedRows++
+                    j++
+                } else if (j + 1 < rowHasMatch.size && rowHasMatch[j + 1]) {
+                    // Bridge a single middle row broken by password dots / cursor.
+                    j++
+                } else {
+                    break
+                }
             }
             val bandH = j - i
-            if (bandH in minBandH..maxBandH) {
+            if (bandH in minBandH..maxBandH && matchedRows >= 2) {
                 val barTop = sy0 + i
                 val barBottom = sy0 + j - 1
-                val barLeft = (sumL / bandH).coerceIn(x0, x1 - 1)
-                val barRight = (sumR / bandH).coerceIn(barLeft, x1 - 1)
+                val barLeft = (sumL / matchedRows).coerceIn(0, bw - 1)
+                val barRight = (sumR / matchedRows).coerceIn(barLeft, bw - 1)
 
                 var barLumaSum = 0L
                 var barLumaCnt = 0
@@ -193,10 +194,10 @@ internal object LockScreenDetector {
                     val barLuma = barLumaSum.toFloat() / barLumaCnt
 
                     fun regionMeanLuma(rxA: Int, rxB: Int, ryA: Int, ryB: Int): Float? {
-                        val clA = rxA.coerceIn(x0, x1 - 1)
-                        val clB = rxB.coerceIn(x0, x1 - 1)
-                        val ctA = ryA.coerceIn(y0, y1 - 1)
-                        val ctB = ryB.coerceIn(y0, y1 - 1)
+                        val clA = rxA.coerceIn(0, bw - 1)
+                        val clB = rxB.coerceIn(0, bw - 1)
+                        val ctA = ryA.coerceIn(0, bh - 1)
+                        val ctB = ryB.coerceIn(0, bh - 1)
                         if (clB < clA || ctB < ctA) return null
                         var sum = 0L
                         var cnt = 0
@@ -214,8 +215,8 @@ internal object LockScreenDetector {
                     val below = regionMeanLuma(barLeft, barRight, barBottom + 3, barBottom + 8)
                     val left = regionMeanLuma(barLeft - 18, barLeft - 6, barTop, barBottom)
                     val right = regionMeanLuma(
-                        barRight + max(6, (dw * 0.04f).toInt()),
-                        barRight + max(16, (dw * 0.12f).toInt()),
+                        barRight + max(6, (bw * 0.04f).toInt()),
+                        barRight + max(16, (bw * 0.12f).toInt()),
                         barTop,
                         barBottom
                     )
@@ -226,13 +227,13 @@ internal object LockScreenDetector {
                         barLuma - left >= 25f &&
                         barLuma - right >= 25f
                     ) {
-                        return true
+                        return LockScreenState(blurredFlanks = true, hasPasswordBox = true)
                     }
                 }
             }
             i = j
         }
 
-        return false
+        return LockScreenState(blurredFlanks = true, hasPasswordBox = false)
     }
 }

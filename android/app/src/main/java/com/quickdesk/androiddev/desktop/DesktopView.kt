@@ -356,19 +356,9 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         return runCatching { textureView.getBitmap(320, 200) }.getOrNull()
     }
 
-    fun captureAnalysisFrame(): Pair<Bitmap, RectF>? {
+    fun captureAnalysisFrame(): Bitmap? {
         if (!firstFrameVisible || !textureView.isAvailable || width <= 0 || height <= 0) return null
-        if (imageArea.width() <= 1f || imageArea.height() <= 1f) return null
-        val bw = if (width >= height) 240 else 180
-        val bh = if (width >= height) 150 else 280
-        val bmp = runCatching { textureView.getBitmap(bw, bh) }.getOrNull() ?: return null
-        val norm = RectF(
-            (imageArea.left / width.toFloat()).coerceIn(0f, 1f),
-            (imageArea.top / height.toFloat()).coerceIn(0f, 1f),
-            (imageArea.right / width.toFloat()).coerceIn(0f, 1f),
-            (imageArea.bottom / height.toFloat()).coerceIn(0f, 1f)
-        )
-        return bmp to norm
+        return runCatching { textureView.getBitmap(240, 150) }.getOrNull()
     }
 
     fun releaseSurface() {
