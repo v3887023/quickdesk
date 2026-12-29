@@ -37,8 +37,10 @@ static constexpr int kExitCodeReconnectNeeded = 42;
 
 static bool sendAll(const void *data, size_t len) {
     std::lock_guard<std::mutex> guard(g_sendLock);
+    if (g_client == INVALID_SOCKET || g_stopping.load(std::memory_order_relaxed))
+        return false;
     const char *p = static_cast<const char *>(data);
-    while (len > 0 && !g_stopping.load(std::memory_order_relaxed)) {
+    while (len > 0) {
         int sent = send(g_client, p, int(len), 0);
         if (sent <= 0)
             return false;
@@ -319,6 +321,7 @@ int wmain(int argc, wchar_t **argv) {
     }
 
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    SetProcessShutdownParameters(0x100, 0);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION);
 
@@ -417,7 +420,12 @@ int wmain(int argc, wchar_t **argv) {
             break;
         }
         capture.setOnTopologyLost([&]() {
-            return vddGuard && vddGuard->ensureVirtualOnlyActive();
+            if (!vddGuard)
+                return false;
+            bool ok = vddGuard->ensureVirtualOnlyActive();
+            if (vddGuard->isTargetLost())
+                capture.requestReconnect();
+            return ok;
         });
         H264Encoder encoder;
         if (!encoder.init(capture.device(), capture.context(), capture.width(), capture.height(), bitrateKbps)) {
@@ -589,10 +597,13 @@ int wmain(int argc, wchar_t **argv) {
             timeEndPeriod(1);
         audio.stop();
         winInput.releaseAll();
-        if (g_client != INVALID_SOCKET) {
-            shutdown(g_client, SD_BOTH);
-            closesocket(g_client);
-            g_client = INVALID_SOCKET;
+        {
+            std::lock_guard<std::mutex> guard(g_sendLock);
+            if (g_client != INVALID_SOCKET) {
+                shutdown(g_client, SD_BOTH);
+                closesocket(g_client);
+                g_client = INVALID_SOCKET;
+            }
         }
         if (g_clipCtx.hwnd)
             PostMessage(g_clipCtx.hwnd, WM_QUIT, 0, 0);

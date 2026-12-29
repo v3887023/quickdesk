@@ -225,7 +225,11 @@ export function DeviceModal({
         auth_mode: lan ? "lan" : editing?.auth_mode ?? "password",
         peer_pk_b64: lan ? "" : editing?.peer_pk_b64 ?? "",
         password: lan ? "" : password,
-        remote_host: lan ? "" : editing?.remote_host ?? "127.0.0.1",
+        remote_host: lan
+          ? ""
+          : mode === "rdp" && editing?.remote_host === "__qd_mac_v1__"
+            ? "127.0.0.1"
+            : editing?.remote_host ?? "127.0.0.1",
         remote_port: quickView ? 22 : lan ? Number(lanPort) : parseInt(remotePort, 10) || 3389,
         local_port: lan ? 0 : parseInt(localPort, 10) || 0,
         force_relay: lan ? false : forceRelay,

@@ -11,7 +11,7 @@ fun resolveQuickDeskVersion(): String {
         val match = Regex("""(?m)^version\s*=\s*"([^"]+)"""").find(cargoFile.readText())
         if (match != null) return match.groupValues[1]
     }
-    return "0.3.0"
+    return "0.3.1"
 }
 
 fun computeVersionCode(versionName: String): Int {

@@ -33,9 +33,11 @@ class VirtualDisplayGuard {
     HANDLE vdd_ = INVALID_HANDLE_VALUE;
     int displayIdx_ = -1;
     std::atomic<bool> heartbeatRunning_{false};
+    HANDLE heartbeatStopEvent_ = nullptr;
     std::thread heartbeatThread_;
     bool active_ = false;
     bool physicalDisconnected_ = false;
+    int missingTargetCount_ = 0;
     UINT reqW_ = 0;
     UINT reqH_ = 0;
     int reqDpiPct_ = 0;
@@ -358,8 +360,14 @@ class VirtualDisplayGuard {
     void cleanup() {
         syncDesktop();
         heartbeatRunning_.store(false, std::memory_order_relaxed);
+        if (heartbeatStopEvent_)
+            SetEvent(heartbeatStopEvent_);
         if (heartbeatThread_.joinable())
             heartbeatThread_.join();
+        if (heartbeatStopEvent_) {
+            CloseHandle(heartbeatStopEvent_);
+            heartbeatStopEvent_ = nullptr;
+        }
         if (vdd_ != INVALID_HANDLE_VALUE) {
             if (displayIdx_ >= 0)
                 vddRemoveDisplay(vdd_, displayIdx_);
@@ -368,7 +376,12 @@ class VirtualDisplayGuard {
             displayIdx_ = -1;
         }
         if (physicalDisconnected_) {
-            Sleep(350);
+            DISPLAYCONFIG_PATH_INFO dummyPath{};
+            for (int wait = 0; wait < 14; ++wait) {
+                if (!findVirtualTargetPath(dummyPath))
+                    break;
+                Sleep(25);
+            }
             syncDesktop();
             auto applyWithRetry = [&](UINT32 np, DISPLAYCONFIG_PATH_INFO *paths,
                                       UINT32 nm, DISPLAYCONFIG_MODE_INFO *modes, UINT32 flags) -> LONG {
@@ -425,21 +438,6 @@ class VirtualDisplayGuard {
         p.sourceInfo.statusFlags = 0;
         p.targetInfo.statusFlags = 0;
 
-        LONG rc1 = ERROR_SUCCESS;
-        for (int attempt = 0; attempt < 3; ++attempt) {
-            rc1 = SetDisplayConfig(1, &p, 0, nullptr,
-                                   SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
-            if (rc1 == ERROR_SUCCESS) {
-                fprintf(stderr, "VirtualDisplayGuard CCD switched (USE_SUPPLIED no-mode)\n");
-                return true;
-            }
-            if (rc1 != ERROR_ACCESS_DENIED)
-                break;
-            Sleep(200);
-            syncDesktop();
-        }
-        fprintf(stderr, "VirtualDisplayGuard CCD attempt1 (no-mode) rc=%ld\n", rc1);
-
         auto tryExplicitMode = [&](UINT w, UINT h) -> LONG {
             DISPLAYCONFIG_MODE_INFO mode{};
             mode.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
@@ -456,17 +454,42 @@ class VirtualDisplayGuard {
             mp.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
             mp.sourceInfo.statusFlags = 0;
             mp.targetInfo.statusFlags = 0;
-            return SetDisplayConfig(1, &mp, 1, &mode,
-                                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG |
-                                        SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE);
+            LONG rc = ERROR_SUCCESS;
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                rc = SetDisplayConfig(1, &mp, 1, &mode,
+                                      SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG |
+                                          SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE);
+                if (rc == ERROR_SUCCESS || rc != ERROR_ACCESS_DENIED)
+                    return rc;
+                Sleep(100);
+                syncDesktop();
+            }
+            return rc;
         };
 
-        LONG rc2 = tryExplicitMode(w1, h1);
-        if (rc2 == ERROR_SUCCESS) {
-            fprintf(stderr, "VirtualDisplayGuard CCD switched (explicit %ux%u)\n", w1, h1);
-            return true;
+        if (reqW >= 640 && reqH >= 480) {
+            LONG rcExplicit = tryExplicitMode(w1, h1);
+            if (rcExplicit == ERROR_SUCCESS) {
+                fprintf(stderr, "VirtualDisplayGuard CCD switched (direct explicit %ux%u)\n", w1, h1);
+                return true;
+            }
+            fprintf(stderr, "VirtualDisplayGuard CCD direct explicit (%ux%u) rc=%ld\n", w1, h1, rcExplicit);
         }
-        fprintf(stderr, "VirtualDisplayGuard CCD attempt2 (%ux%u) rc=%ld\n", w1, h1, rc2);
+
+        LONG rc1 = ERROR_SUCCESS;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            rc1 = SetDisplayConfig(1, &p, 0, nullptr,
+                                   SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+            if (rc1 == ERROR_SUCCESS) {
+                fprintf(stderr, "VirtualDisplayGuard CCD switched (USE_SUPPLIED no-mode)\n");
+                return true;
+            }
+            if (rc1 != ERROR_ACCESS_DENIED)
+                break;
+            Sleep(150);
+            syncDesktop();
+        }
+        fprintf(stderr, "VirtualDisplayGuard CCD attempt1 (no-mode) rc=%ld\n", rc1);
 
         if (w1 != 1920 || h1 != 1080) {
             LONG rc3 = tryExplicitMode(1920, 1080);
@@ -520,22 +543,28 @@ public:
             return;
         }
 
+        heartbeatStopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         heartbeatRunning_.store(true, std::memory_order_relaxed);
         heartbeatThread_ = std::thread([this]() {
             while (heartbeatRunning_.load(std::memory_order_relaxed)) {
                 vddUpdate(vdd_);
-                Sleep(80);
+                if (heartbeatStopEvent_) {
+                    if (WaitForSingleObject(heartbeatStopEvent_, 80) == WAIT_OBJECT_0)
+                        break;
+                } else {
+                    Sleep(80);
+                }
             }
         });
 
         DISPLAYCONFIG_PATH_INFO vddPath{};
         bool foundPath = false;
-        for (int attempt = 0; attempt < 30; ++attempt) {
+        for (int attempt = 0; attempt < 120; ++attempt) {
             if (findVirtualTargetPath(vddPath)) {
                 foundPath = true;
                 break;
             }
-            Sleep(100);
+            Sleep(25);
         }
         if (!foundPath) {
             fprintf(stderr, "VirtualDisplayGuard findVirtualTargetPath timed out\n");
@@ -549,15 +578,15 @@ public:
         }
 
         physicalDisconnected_ = true;
-        Sleep(350);
+        Sleep(60);
 
         UINT appliedW = 0, appliedH = 0;
-        for (int attempt = 0; attempt < 5; ++attempt) {
+        for (int attempt = 0; attempt < 12; ++attempt) {
             if (applyPrimaryModeAndDpi(reqW, reqH, reqDpiPct, appliedW, appliedH) &&
                 appliedW > 0 && appliedH > 0) {
                 break;
             }
-            Sleep(150);
+            Sleep(30);
         }
         active_ = true;
         fprintf(stderr, "VirtualDisplayGuard enabled idx=%d %ux%u@%d%%\n",
@@ -582,9 +611,18 @@ public:
                 ccdDeskName_.c_str());
         DISPLAYCONFIG_PATH_INFO vddPath{};
         if (!findVirtualTargetPath(vddPath)) {
-            fprintf(stderr, "VirtualDisplayGuard ensureVirtualOnlyActive: virtual target missing\n");
-            return false;
+            vddUpdate(vdd_);
+            Sleep(80);
+            if (!findVirtualTargetPath(vddPath)) {
+                ++missingTargetCount_;
+                if (missingTargetCount_ <= 3) {
+                    fprintf(stderr, "VirtualDisplayGuard ensureVirtualOnlyActive: virtual target missing (%d)\n",
+                            missingTargetCount_);
+                }
+                return false;
+            }
         }
+        missingTargetCount_ = 0;
         if (!applyVirtualOnlyTopology(vddPath, reqW_, reqH_))
             return false;
         Sleep(350);
@@ -601,6 +639,7 @@ public:
 
     bool isActive() const { return active_; }
     bool isPhysicalDisconnected() const { return physicalDisconnected_; }
+    bool isTargetLost() const { return missingTargetCount_ >= 3; }
 
     ~VirtualDisplayGuard() { cleanup(); }
 };

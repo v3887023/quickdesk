@@ -61,8 +61,18 @@ pub fn normalize(device: &mut DeviceConfig) -> Result<()> {
             crate::edition::QUICKVIEW && (lan_mac || relay_qv),
             "QuickView 需要支持该组件的 Windows 版本和 macOS/Windows/Linux 目标"
         );
-        device.rdp_username.clear();
-        device.rdp_domain.clear();
+        if device.auth_mode == "lan" {
+            device.rdp_username.clear();
+            device.rdp_domain.clear();
+        }
+    } else if device.mode == "rdp"
+        && device.auth_mode != "lan"
+        && device.remote_host == crate::protocol::host::MAC_HOST
+    {
+        device.remote_host = "127.0.0.1".to_string();
+        if device.remote_port == 0 {
+            device.remote_port = 3389;
+        }
     }
     if device.auth_mode != "lan" {
         return Ok(());

@@ -166,8 +166,14 @@ class DxgiCapture {
 
     bool recreateDuplication(bool *shouldExit = nullptr) {
         dup_.Reset();
-        if (onTopologyLost_)
+        if (onTopologyLost_) {
             onTopologyLost_();
+            if (needsReconnect_) {
+                if (shouldExit)
+                    *shouldExit = true;
+                return false;
+            }
+        }
         refreshOutputOnCurrentDevice();
         if (!output1_)
             return false;
@@ -194,6 +200,7 @@ class DxgiCapture {
             dup_.Reset();
             if (hr == DXGI_ERROR_SESSION_DISCONNECTED) {
                 fprintf(stderr, "DxgiCapture session disconnected (0x%08lx), exiting\n", hr);
+                needsReconnect_ = true;
                 if (shouldExit)
                     *shouldExit = true;
                 return false;
@@ -504,6 +511,7 @@ public:
     int originY() const { return originY_; }
     bool isGdi() const { return useGdi_; }
     void setOnTopologyLost(std::function<bool()> cb) { onTopologyLost_ = std::move(cb); }
+    void requestReconnect() { needsReconnect_ = true; }
     bool needsReconnect() const { return needsReconnect_; }
 
     std::vector<BYTE> initialCursor() {
@@ -527,14 +535,18 @@ public:
                 if (activeSid != 0xFFFFFFFFu && activeSid != processSessionId_) {
                     fprintf(stderr, "DxgiCapture console session switched %lu -> %lu, exiting\n",
                             processSessionId_, activeSid);
+                    needsReconnect_ = true;
                     return false;
                 }
             }
             if (syncThreadToInputDesktop(captureDesk_, captureDeskName_)) {
                 releaseGdiDc();
                 if (!useGdi_) {
-                    if (onTopologyLost_)
+                    if (onTopologyLost_) {
                         onTopologyLost_();
+                        if (needsReconnect_)
+                            return false;
+                    }
                     bool shouldExit = false;
                     if (recreateDuplication(&shouldExit)) {
                         tempGdiFallback_ = false;

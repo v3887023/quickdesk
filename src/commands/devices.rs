@@ -65,6 +65,22 @@ pub fn toggle_device_pin(
     Ok(pinned_now)
 }
 
+#[cfg(windows)]
+pub(crate) fn should_forget_rdp_credentials(old: &DeviceConfig, new: &DeviceConfig) -> bool {
+    if old.auth_mode != new.auth_mode
+        || old.peer_id.trim() != new.peer_id.trim()
+        || old.peer_pk_b64.trim() != new.peer_pk_b64.trim()
+    {
+        return true;
+    }
+    if (old.mode == "rdp" && new.mode == "quickview")
+        || (old.mode == "quickview" && new.mode == "rdp")
+    {
+        return false;
+    }
+    old.mode == "rdp" && crate::rdp::credentials::endpoint(old) != crate::rdp::credentials::endpoint(new)
+}
+
 #[tauri::command]
 pub fn save_device(
     app: AppHandle,
@@ -102,7 +118,7 @@ pub fn save_device(
         }
         if let Some(ex) = g.devices.iter_mut().find(|d| d.id == device.id) {
             #[cfg(windows)]
-            if ex.mode == "rdp" && crate::rdp::credentials::endpoint(ex) != crate::rdp::credentials::endpoint(&device) {
+            if should_forget_rdp_credentials(ex, &device) {
                 crate::rdp::credentials::forget(&ex.id).map_err(|_| "无法移除旧目标的登录凭据".to_owned())?;
             }
             *ex = device;

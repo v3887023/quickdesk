@@ -3,8 +3,13 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use prost::Message as ProstMessage;
-use std::{collections::HashMap, future::Future};
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    future::Future,
+    net::{IpAddr, SocketAddr},
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::{sleep, timeout};
@@ -30,8 +35,46 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const TCP_DIAL_TIMEOUT: Duration = Duration::from_secs(4);
 const SIGNAL_TIMEOUT: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
-const P2P_CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
+const P2P_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+const LAN_DIRECT_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+const DIRECT_UNREACHABLE_TTL: Duration = Duration::from_secs(600);
 const SHARE_RETRY_DELAY: Duration = Duration::from_millis(750);
+
+static DIRECT_UNREACHABLE_CACHE: OnceLock<Mutex<HashMap<SocketAddr, Instant>>> = OnceLock::new();
+
+fn direct_unreachable_cache() -> &'static Mutex<HashMap<SocketAddr, Instant>> {
+    DIRECT_UNREACHABLE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn is_direct_addr_cached_unreachable(addr: SocketAddr, now: Instant) -> bool {
+    let mut cache = direct_unreachable_cache().lock().unwrap();
+    if let Some(&failed_at) = cache.get(&addr) {
+        if now.duration_since(failed_at) < DIRECT_UNREACHABLE_TTL {
+            return true;
+        }
+        cache.remove(&addr);
+    }
+    false
+}
+
+fn mark_direct_addr_unreachable(addr: SocketAddr, now: Instant) {
+    let mut cache = direct_unreachable_cache().lock().unwrap();
+    cache.retain(|_, ts| now.duration_since(*ts) < DIRECT_UNREACHABLE_TTL);
+    if cache.len() >= 128 {
+        if let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, ts)| *ts)
+            .map(|(k, _)| *k)
+        {
+            cache.remove(&oldest);
+        }
+    }
+    cache.insert(addr, now);
+}
+
+fn clear_direct_addr_unreachable(addr: SocketAddr) {
+    direct_unreachable_cache().lock().unwrap().remove(&addr);
+}
 
 pub struct FramedPeerStream {
     framed: Framed<TcpStream, BytesCodec>,
@@ -121,6 +164,221 @@ impl FramedPeerStream {
 pub struct BridgeTraffic {
     pub rx_bytes: std::sync::atomic::AtomicU64,
     pub tx_bytes: std::sync::atomic::AtomicU64,
+}
+
+pub enum BridgeEnd {
+    PeerClosed,
+    LocalClosed { initial_header: Option<[u8; 8]> },
+    Cancelled,
+}
+
+pub struct EncryptedPeerChannel {
+    reader: Option<(
+        FramedRead<tokio::net::tcp::OwnedReadHalf, BytesCodec>,
+        Encrypt,
+    )>,
+    writer: Option<(
+        FramedWrite<tokio::net::tcp::OwnedWriteHalf, BytesCodec>,
+        Encrypt,
+    )>,
+}
+
+impl EncryptedPeerChannel {
+    pub fn from_stream(peer: FramedPeerStream) -> Result<Self> {
+        let (peer_tcp, enc, leftover) = peer.into_encrypted_parts()?;
+        let (peer_r, peer_w) = peer_tcp.into_split();
+        let mut framed_r = FramedRead::new(peer_r, BytesCodec::new());
+        if !leftover.is_empty() {
+            framed_r.read_buffer_mut().extend_from_slice(&leftover);
+        }
+        let framed_w = FramedWrite::new(peer_w, BytesCodec::new());
+        let enc_r = enc.clone();
+        let enc_w = enc;
+        Ok(Self {
+            reader: Some((framed_r, enc_r)),
+            writer: Some((framed_w, enc_w)),
+        })
+    }
+
+    pub async fn bridge_until_eof(
+        &mut self,
+        local: TcpStream,
+        cancel: CancellationToken,
+        stats: Option<std::sync::Arc<BridgeTraffic>>,
+        sniff_initial_header: bool,
+    ) -> Result<BridgeEnd> {
+        enum RxEnd {
+            Stop,
+            PeerClosed,
+            LocalWriteClosed,
+        }
+        enum TxEnd {
+            Stop,
+            LocalEof,
+        }
+
+        let _ = local.set_nodelay(true);
+        let (mut framed_r, mut enc_r) = self
+            .reader
+            .take()
+            .context("EncryptedPeerChannel reader unavailable")?;
+        let (mut framed_w, mut enc_w) = self
+            .writer
+            .take()
+            .context("EncryptedPeerChannel writer unavailable")?;
+        let (mut local_r, mut local_w) = local.into_split();
+
+        let rx_cancel = cancel.child_token();
+        let tx_cancel = cancel.child_token();
+        let rx_stop = rx_cancel.clone();
+        let tx_stop = tx_cancel.clone();
+        let rx_stats = stats.clone();
+        let tx_stats = stats;
+
+        let mut t_rx = tokio::spawn(async move {
+            loop {
+                let item = tokio::select! {
+                    biased;
+                    _ = rx_stop.cancelled() => return Ok::<_, anyhow::Error>((framed_r, enc_r, RxEnd::Stop)),
+                    res = framed_r.next() => res,
+                };
+                match item {
+                    Some(Ok(mut frame)) => {
+                        enc_r.dec(&mut frame)?;
+                        if !frame.is_empty() {
+                            if let Some(s) = &rx_stats {
+                                s.rx_bytes
+                                    .fetch_add(frame.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            if local_w.write_all(&frame).await.is_err() {
+                                return Ok((framed_r, enc_r, RxEnd::LocalWriteClosed));
+                            }
+                        }
+                    }
+                    Some(Err(e)) => {
+                        return Err(anyhow::Error::new(e).context("加密通道读取失败"));
+                    }
+                    None => return Ok((framed_r, enc_r, RxEnd::PeerClosed)),
+                }
+            }
+        });
+
+        let mut t_tx = tokio::spawn(async move {
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut hdr_buf = [0u8; 8];
+            let mut hdr_len = 0usize;
+            loop {
+                let read_res = tokio::select! {
+                    biased;
+                    _ = tx_stop.cancelled() => {
+                        let hdr = (hdr_len == 8).then_some(hdr_buf);
+                        return Ok::<_, anyhow::Error>((framed_w, enc_w, TxEnd::Stop, hdr));
+                    }
+                    res = local_r.read(&mut buf) => res,
+                };
+                match read_res {
+                    Ok(0) | Err(_) => {
+                        let hdr = (hdr_len == 8).then_some(hdr_buf);
+                        return Ok((framed_w, enc_w, TxEnd::LocalEof, hdr));
+                    }
+                    Ok(n) => {
+                        if sniff_initial_header && hdr_len < 8 {
+                            let take = (8 - hdr_len).min(n);
+                            hdr_buf[hdr_len..hdr_len + take].copy_from_slice(&buf[..take]);
+                            hdr_len += take;
+                        }
+                        if let Some(s) = &tx_stats {
+                            s.tx_bytes
+                                .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        let ct = enc_w.enc(&buf[..n]);
+                        framed_w.send(Bytes::from(ct)).await?;
+                    }
+                }
+            }
+        });
+
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                rx_cancel.cancel();
+                tx_cancel.cancel();
+                let _ = timeout(Duration::from_millis(500), async {
+                    let _ = t_rx.await;
+                    let _ = t_tx.await;
+                }).await;
+                Ok(BridgeEnd::Cancelled)
+            }
+            r = &mut t_rx => {
+                match r {
+                    Ok(Ok((fr, er, RxEnd::LocalWriteClosed))) => {
+                        let tx_res = match timeout(Duration::from_secs(1), &mut t_tx).await {
+                            Ok(res) => res,
+                            Err(_) => {
+                                tx_cancel.cancel();
+                                timeout(Duration::from_millis(500), &mut t_tx)
+                                    .await
+                                    .map_err(|_| anyhow!("等待本地采集发送结束超时"))?
+                            }
+                        };
+                        let (fw, ew, _, hdr) = tx_res.map_err(|e| anyhow!("发送任务异常: {e}"))??;
+                        self.reader = Some((fr, er));
+                        self.writer = Some((fw, ew));
+                        Ok(BridgeEnd::LocalClosed { initial_header: hdr })
+                    }
+                    Ok(Ok((_, _, RxEnd::PeerClosed))) => {
+                        tx_cancel.cancel();
+                        let _ = timeout(Duration::from_millis(500), t_tx).await;
+                        Ok(BridgeEnd::PeerClosed)
+                    }
+                    Ok(Ok((_, _, RxEnd::Stop))) => {
+                        tx_cancel.cancel();
+                        let _ = timeout(Duration::from_millis(500), t_tx).await;
+                        Ok(BridgeEnd::Cancelled)
+                    }
+                    Ok(Err(e)) => {
+                        tx_cancel.cancel();
+                        let _ = timeout(Duration::from_millis(500), t_tx).await;
+                        Err(e)
+                    }
+                    Err(e) => {
+                        tx_cancel.cancel();
+                        let _ = timeout(Duration::from_millis(500), t_tx).await;
+                        Err(anyhow!("接收任务异常: {e}"))
+                    }
+                }
+            }
+            r = &mut t_tx => {
+                match r {
+                    Ok(Ok((fw, ew, TxEnd::LocalEof, hdr))) => {
+                        rx_cancel.cancel();
+                        let rx_res = timeout(Duration::from_millis(1500), t_rx)
+                            .await
+                            .map_err(|_| anyhow!("等待对端接收任务暂停超时"))?;
+                        let (fr, er, _) = rx_res.map_err(|e| anyhow!("接收任务异常: {e}"))??;
+                        self.reader = Some((fr, er));
+                        self.writer = Some((fw, ew));
+                        Ok(BridgeEnd::LocalClosed { initial_header: hdr })
+                    }
+                    Ok(Ok((_, _, TxEnd::Stop, _))) => {
+                        rx_cancel.cancel();
+                        let _ = timeout(Duration::from_millis(500), t_rx).await;
+                        Ok(BridgeEnd::Cancelled)
+                    }
+                    Ok(Err(e)) => {
+                        rx_cancel.cancel();
+                        let _ = timeout(Duration::from_millis(500), t_rx).await;
+                        Err(e)
+                    }
+                    Err(e) => {
+                        rx_cancel.cancel();
+                        let _ = timeout(Duration::from_millis(500), t_rx).await;
+                        Err(anyhow!("发送任务异常: {e}"))
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub async fn bridge_encrypted_tcp(
@@ -387,18 +645,23 @@ async fn receive_handshake(
         })?)
 }
 
-async fn establish_encrypted_peer(
+struct PunchHoleResult {
+    ph: PunchHoleResponse,
+    rs_pk: [u8; 32],
+    peer_ed25519_pk: [u8; 32],
+}
+
+async fn punch_hole_query(
     span: &crate::diagnostics::Span,
     server: &ServerConfig,
     peer_id: &str,
     force_relay: bool,
     expected_peer_pk: Option<[u8; 32]>,
-) -> Result<(FramedPeerStream, [u8; 32], &'static str)> {
+) -> Result<PunchHoleResult> {
     let id_addr = ensure_port(&server.id_server, RENDEZVOUS_PORT);
     let rs_pk = decode_server_pubkey(&server.key)?;
 
     span.mark("signal_connect");
-    // 1. PunchHoleRequest to hbbs
     let punch_tcp = timeout(TCP_DIAL_TIMEOUT, TcpStream::connect(&id_addr))
         .await
         .map_err(|_| {
@@ -465,17 +728,37 @@ async fn establish_encrypted_peer(
         (None, None) => rs_pk,
     };
 
-    // 2. Try P2P direct TCP if allowed and address returned, otherwise relay
+    Ok(PunchHoleResult {
+        ph,
+        rs_pk,
+        peer_ed25519_pk,
+    })
+}
+
+async fn connect_after_punch(
+    span: &crate::diagnostics::Span,
+    server: &ServerConfig,
+    peer_id: &str,
+    force_relay: bool,
+    punch: PunchHoleResult,
+) -> Result<(FramedPeerStream, [u8; 32], &'static str)> {
+    let id_addr = ensure_port(&server.id_server, RENDEZVOUS_PORT);
+    let PunchHoleResult {
+        ph,
+        rs_pk,
+        peer_ed25519_pk,
+    } = punch;
+
     let mut peer_stream: Option<FramedPeerStream> = None;
     let mut mode_label: &'static str = "中继";
 
     if !force_relay && !ph.socket_addr.is_empty() {
         let direct_addr = AddrMangle::decode(&ph.socket_addr);
-        let is_private_v4 = matches!(direct_addr.ip(), std::net::IpAddr::V4(v4) if v4.is_private());
+        let is_private_v4 = matches!(direct_addr.ip(), IpAddr::V4(v4) if v4.is_private());
         if is_private_v4 {
             span.mark("lan_direct_connect");
             if let Ok(Ok(tcp)) = timeout(
-                Duration::from_millis(700),
+                LAN_DIRECT_CONNECT_TIMEOUT,
                 TcpStream::connect((direct_addr.ip(), LAN_DIRECT_PORT)),
             )
             .await
@@ -490,14 +773,25 @@ async fn establish_encrypted_peer(
             && direct_addr.port() != 0
             && !(is_private_v4 && direct_addr.port() == LAN_DIRECT_PORT)
         {
-            span.mark("direct_connect");
-            match timeout(P2P_CONNECT_TIMEOUT, TcpStream::connect(direct_addr)).await {
-                Ok(Err(e)) => span.io("direct_error", &e),
-                Err(_) => span.mark("direct_timeout"),
-                Ok(Ok(tcp)) => {
-                    let _ = tcp.set_nodelay(true);
-                    peer_stream = Some(FramedPeerStream::new(tcp));
-                    mode_label = "P2P直连";
+            if is_direct_addr_cached_unreachable(direct_addr, Instant::now()) {
+                span.mark("direct_skipped_cached");
+            } else {
+                span.mark("direct_connect");
+                match timeout(P2P_CONNECT_TIMEOUT, TcpStream::connect(direct_addr)).await {
+                    Ok(Err(e)) => {
+                        mark_direct_addr_unreachable(direct_addr, Instant::now());
+                        span.io("direct_error", &e);
+                    }
+                    Err(_) => {
+                        mark_direct_addr_unreachable(direct_addr, Instant::now());
+                        span.mark("direct_timeout");
+                    }
+                    Ok(Ok(tcp)) => {
+                        clear_direct_addr_unreachable(direct_addr);
+                        let _ = tcp.set_nodelay(true);
+                        peer_stream = Some(FramedPeerStream::new(tcp));
+                        mode_label = "P2P直连";
+                    }
                 }
             }
         }
@@ -589,6 +883,17 @@ async fn establish_encrypted_peer(
     .await?;
 
     Ok((stream, peer_ed25519_pk, mode_label))
+}
+
+async fn establish_encrypted_peer(
+    span: &crate::diagnostics::Span,
+    server: &ServerConfig,
+    peer_id: &str,
+    force_relay: bool,
+    expected_peer_pk: Option<[u8; 32]>,
+) -> Result<(FramedPeerStream, [u8; 32], &'static str)> {
+    let punch = punch_hole_query(span, server, peer_id, force_relay, expected_peer_pk).await?;
+    connect_after_punch(span, server, peer_id, force_relay, punch).await
 }
 
 async fn handshake_encrypted_peer(
@@ -777,24 +1082,15 @@ fn format_client_platform(req: Option<DisplayPref>) -> String {
     "Windows".to_string()
 }
 
-async fn try_lan_direct_mac(
-    span: &crate::diagnostics::Span,
-    my_id: &str,
-    peer_id: &str,
-    auth: &PeerAuth,
-    bitrate_kbps: i32,
-    req_display: Option<DisplayPref>,
-) -> Option<FramedPeerStream> {
-    let peer_pk = expected_peer_key(auth)?;
+async fn discover_lan_direct_peer(peer_id: &str, max_wait: Duration) -> Option<(IpAddr, u16)> {
     let udp = UdpSocket::bind("0.0.0.0:0").await.ok()?;
     let _ = udp.set_broadcast(true);
     let query = format!("QD_FIND {peer_id}");
     let target = format!("255.255.255.255:{LAN_DIRECT_PORT}");
     let _ = udp.send_to(query.as_bytes(), &target).await;
     let mut buf = [0u8; 256];
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(220);
-    let mut resend = tokio::time::Instant::now() + Duration::from_millis(60);
-    let mut found = None;
+    let deadline = tokio::time::Instant::now() + max_wait;
+    let mut resend = tokio::time::Instant::now() + Duration::from_millis(30);
     while tokio::time::Instant::now() < deadline {
         let wait_until = resend.min(deadline);
         tokio::select! {
@@ -805,8 +1101,7 @@ async fn try_lan_direct_mac(
                         if parts.next() == Some("QD_HERE") && parts.next() == Some(peer_id) {
                             if let Some(Ok(tcp_port)) = parts.next().map(str::parse::<u16>) {
                                 if tcp_port != 0 {
-                                    found = Some((src.ip(), tcp_port));
-                                    break;
+                                    return Some((src.ip(), tcp_port));
                                 }
                             }
                         }
@@ -821,10 +1116,22 @@ async fn try_lan_direct_mac(
             }
         }
     }
-    let (ip, tcp_port) = found?;
+    None
+}
+
+async fn connect_lan_direct_mac(
+    span: &crate::diagnostics::Span,
+    my_id: &str,
+    peer_id: &str,
+    auth: &PeerAuth,
+    peer_pk: [u8; 32],
+    (ip, tcp_port): (IpAddr, u16),
+    bitrate_kbps: i32,
+    req_display: Option<DisplayPref>,
+) -> Option<FramedPeerStream> {
     span.mark("lan_direct_connect");
     let tcp = timeout(
-        Duration::from_millis(600),
+        Duration::from_millis(350),
         TcpStream::connect((ip, tcp_port)),
     )
     .await
@@ -857,11 +1164,62 @@ pub async fn login_mac_stream(
     force_relay: bool,
 ) -> Result<(FramedPeerStream, &'static str)> {
     if !force_relay {
-        if let Some(stream) =
-            try_lan_direct_mac(span, my_id, peer_id, auth, bitrate_kbps, req_display).await
-        {
-            span.mark("lan_direct_ready");
-            return Ok((stream, "局域网直连"));
+        if let Some(peer_pk) = expected_peer_key(auth) {
+            let discover = discover_lan_direct_peer(peer_id, Duration::from_millis(120));
+            let punch = punch_hole_query(span, server, peer_id, force_relay, Some(peer_pk));
+            tokio::pin!(discover);
+            tokio::pin!(punch);
+
+            tokio::select! {
+                biased;
+                lan_res = &mut discover => {
+                    if let Some(addr) = lan_res {
+                        if let Some(stream) = connect_lan_direct_mac(
+                            span, my_id, peer_id, auth, peer_pk, addr, bitrate_kbps, req_display,
+                        ).await {
+                            span.mark("lan_direct_ready");
+                            return Ok((stream, "局域网直连"));
+                        }
+                    }
+                    let punch_res = punch.await?;
+                    let (stream, _, mode) =
+                        connect_after_punch(span, server, peer_id, force_relay, punch_res).await?;
+                    let stream = authenticate_forward(
+                        span,
+                        stream,
+                        my_id,
+                        peer_id,
+                        auth,
+                        (MAC_HOST, bitrate_kbps),
+                        req_display,
+                    )
+                    .await?;
+                    return Ok((stream, mode));
+                }
+                punch_res = &mut punch => {
+                    if let Ok(Some(addr)) = timeout(Duration::from_millis(20), &mut discover).await {
+                        if let Some(stream) = connect_lan_direct_mac(
+                            span, my_id, peer_id, auth, peer_pk, addr, bitrate_kbps, req_display,
+                        ).await {
+                            span.mark("lan_direct_ready");
+                            return Ok((stream, "局域网直连"));
+                        }
+                    }
+                    let (stream, _, mode) =
+                        connect_after_punch(span, server, peer_id, force_relay, punch_res?).await?;
+                    let stream = authenticate_forward(
+                        span,
+                        stream,
+                        my_id,
+                        peer_id,
+                        auth,
+                        (MAC_HOST, bitrate_kbps),
+                        req_display,
+                    )
+                    .await?;
+                    return Ok((stream, mode));
+                }
+            }
         }
     }
     login_forward_with_size(
@@ -1302,5 +1660,95 @@ mod tests {
         assert_eq!(map["d"], false);
         assert_eq!(map["h"], true);
         assert_eq!(map["i"], true);
+    }
+
+    #[tokio::test]
+    async fn encrypted_peer_channel_hot_swaps_local_streams_without_desync() {
+        let peer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = peer_listener.local_addr().unwrap();
+
+        let key = [7u8; 32];
+        let client_task = tokio::spawn(async move {
+            let tcp = TcpStream::connect(peer_addr).await.unwrap();
+            let mut framed = FramedPeerStream::new(tcp);
+            framed.set_encrypt_v0(key);
+            let (peer_tcp, enc, _) = framed.into_encrypted_parts().unwrap();
+            let (pr, pw) = peer_tcp.into_split();
+            let mut fr = FramedRead::new(pr, BytesCodec::new());
+            let mut fw = FramedWrite::new(pw, BytesCodec::new());
+            let mut enc_r = enc.clone();
+            let mut enc_w = enc;
+
+            let mut f1 = fr.next().await.unwrap().unwrap();
+            enc_r.dec(&mut f1).unwrap();
+            assert_eq!(&f1[..], b"HDR12345part1");
+
+            fw.send(Bytes::from(enc_w.enc(b"ping2"))).await.unwrap();
+            let mut f2 = fr.next().await.unwrap().unwrap();
+            enc_r.dec(&mut f2).unwrap();
+            assert_eq!(&f2[..], b"part2-from-new-host");
+        });
+
+        let (peer_srv_tcp, _) = peer_listener.accept().await.unwrap();
+        let mut peer_stream = FramedPeerStream::new(peer_srv_tcp);
+        peer_stream.set_encrypt_v0(key);
+        let mut channel = EncryptedPeerChannel::from_stream(peer_stream).unwrap();
+
+        let local1_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local1_addr = local1_listener.local_addr().unwrap();
+        let l1_task = tokio::spawn(async move {
+            let (mut s, _) = local1_listener.accept().await.unwrap();
+            s.write_all(b"HDR12345part1").await.unwrap();
+            s.shutdown().await.unwrap();
+        });
+        let local1 = TcpStream::connect(local1_addr).await.unwrap();
+        let cancel = CancellationToken::new();
+        let end1 = channel
+            .bridge_until_eof(local1, cancel.clone(), None, true)
+            .await
+            .unwrap();
+        assert!(matches!(
+            end1,
+            BridgeEnd::LocalClosed {
+                initial_header: Some(hdr)
+            } if &hdr == b"HDR12345"
+        ));
+        l1_task.await.unwrap();
+
+        let local2_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local2_addr = local2_listener.local_addr().unwrap();
+        let l2_task = tokio::spawn(async move {
+            let (mut s, _) = local2_listener.accept().await.unwrap();
+            let mut buf = [0u8; 5];
+            s.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"ping2");
+            s.write_all(b"part2-from-new-host").await.unwrap();
+            s.shutdown().await.unwrap();
+        });
+        let local2 = TcpStream::connect(local2_addr).await.unwrap();
+        let end2 = channel
+            .bridge_until_eof(local2, cancel, None, false)
+            .await
+            .unwrap();
+        assert!(matches!(end2, BridgeEnd::LocalClosed { .. }));
+        l2_task.await.unwrap();
+        client_task.await.unwrap();
+    }
+
+    #[test]
+    fn direct_unreachable_cache_respects_ttl_and_clears_on_success() {
+        let addr: SocketAddr = "203.0.113.42:21188".parse().unwrap();
+        clear_direct_addr_unreachable(addr);
+        let t0 = Instant::now();
+        assert!(!is_direct_addr_cached_unreachable(addr, t0));
+        mark_direct_addr_unreachable(addr, t0);
+        assert!(is_direct_addr_cached_unreachable(addr, t0 + Duration::from_secs(60)));
+        assert!(!is_direct_addr_cached_unreachable(
+            addr,
+            t0 + DIRECT_UNREACHABLE_TTL + Duration::from_secs(1)
+        ));
+        mark_direct_addr_unreachable(addr, t0);
+        clear_direct_addr_unreachable(addr);
+        assert!(!is_direct_addr_cached_unreachable(addr, t0));
     }
 }

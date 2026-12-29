@@ -255,3 +255,38 @@ fn saved_credentials_follow_the_same_rdp_target_after_normalization() {
     paired.peer_pk_b64 = "different-peer-key".into();
     assert_ne!(credentials::endpoint(&paired), before);
 }
+
+#[cfg(windows)]
+#[test]
+fn paired_rdp_credentials_survive_quickview_round_trip() {
+    let mut rdp_dev = sample_dev("2k_fullscreen", 0, 0, true);
+    rdp_dev.auth_mode = "trusted_key".into();
+    rdp_dev.peer_pk_b64 = "test-peer-pk".into();
+    rdp_dev.rdp_username = "Alice".into();
+    rdp_dev.rdp_domain = "CORP".into();
+    normalize(&mut rdp_dev).unwrap();
+    let initial_endpoint = credentials::endpoint(&rdp_dev);
+
+    let mut qv_dev = rdp_dev.clone();
+    qv_dev.mode = "quickview".into();
+    assert_eq!(normalize(&mut qv_dev).is_ok(), crate::edition::QUICKVIEW);
+    assert_eq!(qv_dev.rdp_username, "Alice");
+    assert_eq!(qv_dev.rdp_domain, "CORP");
+    assert!(!crate::commands::should_forget_rdp_credentials(&rdp_dev, &qv_dev));
+
+    let mut restored = qv_dev.clone();
+    restored.mode = "rdp".into();
+    normalize(&mut restored).unwrap();
+    assert_eq!(restored.rdp_username, "Alice");
+    assert_eq!(restored.rdp_domain, "CORP");
+    assert_eq!(credentials::endpoint(&restored), initial_endpoint);
+    assert!(!crate::commands::should_forget_rdp_credentials(&qv_dev, &restored));
+
+    let mut changed_peer = rdp_dev.clone();
+    changed_peer.peer_id = "987654321".into();
+    assert!(crate::commands::should_forget_rdp_credentials(&rdp_dev, &changed_peer));
+
+    let mut changed_port = rdp_dev.clone();
+    changed_port.remote_port = 3390;
+    assert!(crate::commands::should_forget_rdp_credentials(&rdp_dev, &changed_port));
+}
