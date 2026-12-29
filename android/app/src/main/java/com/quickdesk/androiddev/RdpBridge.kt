@@ -39,6 +39,9 @@ internal object RdpBridge {
     external fun sendSas()
 
     @JvmStatic
+    external fun remoteLockState(): Int
+
+    @JvmStatic
     external fun resize(width: Int, height: Int, scale: Int)
 
     @JvmStatic

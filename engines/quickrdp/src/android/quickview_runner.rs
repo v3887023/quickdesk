@@ -632,7 +632,10 @@ fn run_inner(
                 }
             }
             FLAG_CURSOR => {
-                if let Some(ptr_bytes) = qvc1_to_pointer_rgba(&payload) {
+                if payload.len() >= 8 && &payload[0..4] == b"QVLK" {
+                    let locked = if payload[4] != 0 { 1 } else { 0 };
+                    state.remote_lock_state.store(locked, Ordering::Relaxed);
+                } else if let Some(ptr_bytes) = qvc1_to_pointer_rgba(&payload) {
                     *state.pointer_data.lock().expect("Android pointer lock") = ptr_bytes;
                     state.pointer_gen.fetch_add(1, Ordering::Release);
                 }

@@ -409,6 +409,10 @@ public:
         return lastQvc1_;
     }
 
+    bool isLockScreenDesktop() const {
+        return _wcsicmp(captureDeskName_.c_str(), L"Winlogon") == 0;
+    }
+
     bool acquire(UINT timeoutMs, bool &hasNewFrame, std::vector<BYTE> &outCursorQvc1) {
         hasNewFrame = false;
         outCursorQvc1.clear();

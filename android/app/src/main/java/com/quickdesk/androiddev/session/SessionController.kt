@@ -56,6 +56,8 @@ internal class SessionController(
     private var autoDetectDone = false
     private var autoDetectHits = 0
     private var autoDetectTicks = 0
+    private var lastRemoteLockState = -1
+    private var quickLoginDismissedByUser = false
     var inSession: Boolean = false
         private set
 
@@ -86,44 +88,65 @@ internal class SessionController(
                 hud.updateStatus(state, fps, decodeMs, rx, tx, bps)
                 desktop.updateConnectingText(state)
                 desktop.syncState()
-                if (activeParams?.protocol == DeviceEntry.PROTO_QUICKVIEW &&
-                    !quickLoginPromptShown &&
-                    RdpBridge.hasFirstFrame()
-                ) {
-                    quickLoginPromptShown = true
-                    hud.showQuickLoginBanner(true)
-                }
                 val params = activeParams
                 if (params != null &&
                     params.protocol == DeviceEntry.PROTO_QUICKVIEW &&
-                    quickLoginPromptShown &&
-                    !autoDetectDone &&
-                    !quickUnlockBusy &&
-                    !params.isMac &&
-                    params.savedPassword.isNotEmpty()
+                    RdpBridge.hasFirstFrame()
                 ) {
-                    autoDetectTicks += 1
-                    if (autoDetectTicks % 3 == 0) {
-                        val checkNum = autoDetectTicks / 3
-                        if (checkNum > 50) {
+                    val lockState = RdpBridge.remoteLockState()
+                    if (lockState != lastRemoteLockState) {
+                        lastRemoteLockState = lockState
+                        if (lockState == 0) {
+                            quickUnlockToken += 1
+                            quickUnlockBusy = false
                             autoDetectDone = true
-                        } else if (analyzeWindowsLockScreen().hasPasswordBox) {
-                            autoDetectHits += 1
-                            if (autoDetectHits >= 2) {
-                                autoDetectDone = true
-                                quickUnlockBusy = true
-                                quickUnlockAttemptCount += 1
-                                quickUnlockToken += 1
-                                val token = quickUnlockToken
-                                submitPasswordAndVerify(
-                                    token = token,
-                                    password = params.savedPassword,
-                                    isMac = false,
-                                    statusLabel = "自动登录中…"
-                                )
-                            }
-                        } else {
+                            hud.showQuickLoginBanner(false)
+                        } else if (lockState == 1) {
+                            quickLoginPromptShown = true
+                            quickLoginDismissedByUser = false
+                            autoDetectDone = false
                             autoDetectHits = 0
+                            autoDetectTicks = 0
+                            quickUnlockAttemptCount = 0
+                            hud.showQuickLoginBanner(true)
+                        }
+                    }
+
+                    if (!params.isMac && !autoDetectDone && !quickUnlockBusy && lockState != 0) {
+                        autoDetectTicks += 1
+                        if (autoDetectTicks % 3 == 0) {
+                            val checkNum = autoDetectTicks / 3
+                            if (checkNum > 50) {
+                                autoDetectDone = true
+                            } else {
+                                val st = analyzeWindowsLockScreen()
+                                if (lockState == -1 && st.blurredFlanks && !quickLoginPromptShown && !quickLoginDismissedByUser) {
+                                    quickLoginPromptShown = true
+                                    hud.showQuickLoginBanner(true)
+                                }
+                                if (st.hasPasswordBox) {
+                                    if (params.savedPassword.isNotEmpty()) {
+                                        autoDetectHits += 1
+                                        if (autoDetectHits >= 2) {
+                                            autoDetectDone = true
+                                            quickUnlockBusy = true
+                                            quickUnlockAttemptCount += 1
+                                            quickUnlockToken += 1
+                                            val token = quickUnlockToken
+                                            submitPasswordAndVerify(
+                                                token = token,
+                                                password = params.savedPassword,
+                                                isMac = false,
+                                                statusLabel = "自动登录中…"
+                                            )
+                                        }
+                                    } else {
+                                        autoDetectDone = true
+                                    }
+                                } else {
+                                    autoDetectHits = 0
+                                }
+                            }
                         }
                     }
                 }
@@ -250,6 +273,8 @@ internal class SessionController(
         autoDetectDone = false
         autoDetectHits = 0
         autoDetectTicks = 0
+        lastRemoteLockState = -1
+        quickLoginDismissedByUser = false
         inSession = true
         desktop.sessionActive = true
         hud.showSessionHud(true)
@@ -268,6 +293,8 @@ internal class SessionController(
         autoDetectDone = false
         autoDetectHits = 0
         autoDetectTicks = 0
+        lastRemoteLockState = -1
+        quickLoginDismissedByUser = false
         inSession = false
         reconnecting = false
         retryIndex = 0
@@ -314,6 +341,7 @@ internal class SessionController(
         quickUnlockToken += 1
         quickUnlockBusy = false
         autoDetectDone = true
+        quickLoginDismissedByUser = true
     }
 
     private fun analyzeWindowsLockScreen(): LockScreenState {

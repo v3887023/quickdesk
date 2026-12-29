@@ -507,6 +507,17 @@ int wmain(int argc, wchar_t **argv) {
         std::vector<BYTE> annexB;
         std::vector<BYTE> cursorQvc1;
         int lastBitrate = bitrateKbps;
+        int lastLockState = -1;
+        auto sendLockStateIfChanged = [&](int curLock) -> bool {
+            if (curLock == lastLockState)
+                return true;
+            lastLockState = curLock;
+            BYTE lockPkt[8] = {'Q', 'V', 'L', 'K', BYTE(curLock), 0, 0, 0};
+            return sendFramed(0x40000000u, 0, 0, lockPkt, sizeof(lockPkt));
+        };
+        if (!sendLockStateIfChanged(capture.isLockScreenDesktop() ? 1 : 0)) {
+            g_stopping.store(true, std::memory_order_relaxed);
+        }
 
         while (!g_stopping.load(std::memory_order_relaxed)) {
             int reqBr = winInput.requestedBitrateKbps.exchange(-1, std::memory_order_relaxed);
@@ -540,6 +551,8 @@ int wmain(int argc, wchar_t **argv) {
                 if (!sendFramed(0x40000000u, 0, 0, cursorQvc1.data(), cursorQvc1.size()))
                     break;
             }
+            if (!sendLockStateIfChanged(capture.isLockScreenDesktop() ? 1 : 0))
+                break;
             bool forceIdr = (seq == 0) || winInput.forceKeyframe.exchange(false, std::memory_order_relaxed);
             if (hasNewFrame || forceIdr) {
                 uint64_t ts = nowUs();

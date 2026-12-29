@@ -53,6 +53,7 @@ pub(super) struct Connection {
     pub qv_bitrate_kbps: AtomicI32,
     pub qv_sas_pending: AtomicBool,
     pub qv_idr_pending: AtomicBool,
+    pub remote_lock_state: AtomicI32,
     pub is_quickview: bool,
     pub status: Mutex<String>,
 }
@@ -200,6 +201,7 @@ extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_start(
             qv_bitrate_kbps: AtomicI32::new(-1),
             qv_sas_pending: AtomicBool::new(false),
             qv_idr_pending: AtomicBool::new(false),
+            remote_lock_state: AtomicI32::new(-1),
             is_quickview: false,
             status: Mutex::new("正在连接…".into()),
         });
@@ -278,6 +280,7 @@ extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_startQuickView(
             qv_bitrate_kbps: AtomicI32::new(-1),
             qv_sas_pending: AtomicBool::new(false),
             qv_idr_pending: AtomicBool::new(false),
+            remote_lock_state: AtomicI32::new(-1),
             is_quickview: true,
             status: Mutex::new("正在连接 QuickView…".into()),
         });
@@ -324,6 +327,14 @@ extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_sendSas(_: JNIEnv, _:
         connection.qv_sas_pending.store(true, Ordering::Relaxed);
         connection.wake.signal();
     }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_remoteLockState(
+    _: JNIEnv,
+    _: JClass,
+) -> jint {
+    current().map_or(-1, |c| c.remote_lock_state.load(Ordering::Relaxed))
 }
 
 #[unsafe(no_mangle)]
