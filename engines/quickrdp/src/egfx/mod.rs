@@ -118,9 +118,22 @@ fn create_decoder() -> (Option<Box<dyn H264Decoder>>, Option<DecoderFactory>) {
 }
 
 #[cfg(target_os = "android")]
+pub(crate) use android_codec::AndroidSurfaceH264Decoder;
+
+#[cfg(target_os = "android")]
 pub(crate) fn create_android_h264_decoder() -> anyhow::Result<Box<dyn H264Decoder>> {
     android_codec::AndroidMediaCodecH264Decoder::new()
         .map(|d| Box::new(d) as Box<dyn H264Decoder>)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn create_android_surface_h264_decoder(
+    window: crate::android::surface::AcquiredNativeWindow,
+    init_w: u16,
+    init_h: u16,
+) -> anyhow::Result<AndroidSurfaceH264Decoder> {
+    android_codec::AndroidSurfaceH264Decoder::new(window, init_w, init_h)
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 

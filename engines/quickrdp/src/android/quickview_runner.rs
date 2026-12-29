@@ -12,7 +12,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use ironrdp::input::{MouseButton, Operation};
-use ironrdp_egfx::decode::{DecodeStatus, DecodedPicture};
+use ironrdp_egfx::decode::{DecodeStatus, DecodedPicture, H264Decoder};
 use quickdesk_relay_core::{ControllerProfile, QuickViewSession};
 
 use super::quickview_proto::{
@@ -21,8 +21,10 @@ use super::quickview_proto::{
 };
 use super::{Connection, SURFACE, runner};
 use crate::audio::AudioPlayback;
+use crate::egfx::AndroidSurfaceH264Decoder;
 use crate::input::InputMessage;
 
+const ANDROID_RELAY_AUTO_BITRATE_KBPS: i32 = 6000;
 const FLAG_AUDIO: u32 = 0x8000_0000;
 const FLAG_CURSOR: u32 = 0x4000_0000;
 const FLAG_CLIP_TEXT: u32 = 0x2000_0000;
@@ -39,7 +41,7 @@ struct PresentState {
     last_presented_at: Instant,
 }
 
-fn present_frame(ps: &mut PresentState, state: &Connection, fw: u16, fh: u16, rgba: &[u8]) {
+fn record_presented(ps: &mut PresentState, state: &Connection, fw: u16, fh: u16) {
     if fw == 0 || fh == 0 {
         return;
     }
@@ -53,22 +55,156 @@ fn present_frame(ps: &mut PresentState, state: &Connection, fw: u16, fh: u16, rg
             format!("已连接 · {} · {}×{}", ps.mode_label, ps.cur_w, ps.cur_h);
     }
     let now = Instant::now();
+    let interval_ms = state.present_interval_ms.load(Ordering::Relaxed).clamp(4, 50);
+    ps.next_present = now + Duration::from_millis(u64::from(interval_ms));
+    ps.fps_window_frames += 1;
+    ps.last_presented_at = now;
+    let win_elapsed = now.duration_since(ps.fps_window_start);
+    if win_elapsed >= Duration::from_millis(500) {
+        let fps = ((u128::from(ps.fps_window_frames) * 1000) / win_elapsed.as_millis().max(1)) as u32;
+        state.live_fps.store(fps.min(240), Ordering::Relaxed);
+        ps.fps_window_start = now;
+        ps.fps_window_frames = 0;
+    }
+    state.has_first_frame.store(true, Ordering::Release);
+}
+
+fn present_frame(ps: &mut PresentState, state: &Connection, fw: u16, fh: u16, rgba: &[u8]) {
+    if fw == 0 || fh == 0 {
+        return;
+    }
     if let Some(surface) = SURFACE.lock().expect("Android surface lock").as_mut()
         && surface.present_rgba(fw, fh, rgba)
     {
-        let interval_ms = state.present_interval_ms.load(Ordering::Relaxed).clamp(4, 50);
-        ps.next_present = now + Duration::from_millis(u64::from(interval_ms));
-        ps.fps_window_frames += 1;
-        ps.last_presented_at = now;
-        let win_elapsed = now.duration_since(ps.fps_window_start);
-        if win_elapsed >= Duration::from_millis(500) {
-            let fps = ((u128::from(ps.fps_window_frames) * 1000) / win_elapsed.as_millis().max(1)) as u32;
-            state.live_fps.store(fps.min(240), Ordering::Relaxed);
-            ps.fps_window_start = now;
-            ps.fps_window_frames = 0;
-        }
-        state.has_first_frame.store(true, Ordering::Release);
+        record_presented(ps, state, fw, fh);
     }
+}
+
+enum ActiveDecoder {
+    Surface(AndroidSurfaceH264Decoder),
+    Cpu {
+        dec: Box<dyn H264Decoder>,
+        pending: bool,
+    },
+    WaitingSurface,
+}
+
+impl ActiveDecoder {
+    fn has_pending(&self) -> bool {
+        match self {
+            Self::Surface(s) => s.has_pending(),
+            Self::Cpu { pending, .. } => *pending,
+            Self::WaitingSurface => false,
+        }
+    }
+}
+
+fn sync_surface_decoder(
+    active: &mut ActiveDecoder,
+    state: &Connection,
+    init_w: u16,
+    init_h: u16,
+    request_idr: bool,
+) {
+    let cur_id = SURFACE
+        .lock()
+        .expect("Android surface lock")
+        .as_ref()
+        .map(|s| s.acquire_handle().id());
+    if let ActiveDecoder::Surface(s) = active
+        && Some(s.window_id()) == cur_id
+    {
+        return;
+    }
+    if cur_id.is_none() {
+        *active = ActiveDecoder::WaitingSurface;
+        return;
+    }
+    // 必须先释放旧的 Surface MediaCodec，再让新解码器绑定新的 ANativeWindow。
+    *active = ActiveDecoder::WaitingSurface;
+    let handle = SURFACE
+        .lock()
+        .expect("Android surface lock")
+        .as_ref()
+        .map(|s| s.acquire_handle());
+    let Some(handle) = handle else {
+        return;
+    };
+    match crate::egfx::create_android_surface_h264_decoder(handle, init_w, init_h) {
+        Ok(dec) => {
+            *active = ActiveDecoder::Surface(dec);
+            if request_idr {
+                state.qv_idr_pending.store(true, Ordering::Relaxed);
+            }
+        }
+        Err(err) => {
+            runner::android_log(&format!(
+                "QuickView Surface 解码器初始化失败，降级 CPU 渲染: {err}"
+            ));
+            if let Ok(dec) = crate::egfx::create_android_h264_decoder() {
+                *active = ActiveDecoder::Cpu {
+                    dec,
+                    pending: false,
+                };
+                if request_idr {
+                    state.qv_idr_pending.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+}
+
+fn poll_and_present(
+    decoder: &mut ActiveDecoder,
+    ps: &mut PresentState,
+    state: &Connection,
+    init_w: u16,
+    init_h: u16,
+    last_frame: &mut Option<CachedFrame>,
+) {
+    let allow_render = !state.output_suppressed.load(Ordering::Relaxed);
+    let pace_30fps = state.present_interval_ms.load(Ordering::Relaxed) >= 25;
+    let should_present = !pace_30fps || Instant::now() >= ps.next_present;
+
+    match decoder {
+        ActiveDecoder::Surface(s) => match s.poll_render(allow_render && should_present) {
+            Ok(Some((fw, fh))) => record_presented(ps, state, fw, fh),
+            Ok(None) => {}
+            Err(err) => {
+                runner::android_log(&format!("QuickView Surface 解码异常，重建: {err}"));
+                *decoder = ActiveDecoder::WaitingSurface;
+                sync_surface_decoder(decoder, state, ps.cur_w.max(init_w), ps.cur_h.max(init_h), true);
+            }
+        },
+        ActiveDecoder::Cpu { dec, pending } => {
+            let mut latest_pic = None;
+            while let Some(res) = dec.poll_decoded() {
+                if let Ok(DecodedPicture::Rgba(pic)) = res {
+                    latest_pic = Some(pic);
+                }
+            }
+            *pending = false;
+            if let Some(pic) = latest_pic {
+                let fw = u16::try_from(pic.width()).unwrap_or(0);
+                let fh = u16::try_from(pic.height()).unwrap_or(0);
+                if allow_render && should_present {
+                    present_frame(ps, state, fw, fh, pic.data());
+                }
+                *last_frame = Some(CachedFrame {
+                    w: fw,
+                    h: fh,
+                    rgba: pic.data().to_vec(),
+                });
+            }
+        }
+        ActiveDecoder::WaitingSurface => {}
+    }
+}
+
+struct CachedFrame {
+    w: u16,
+    h: u16,
+    rgba: Vec<u8>,
 }
 
 pub(super) fn run_quickview(
@@ -142,7 +278,13 @@ fn run_inner(
         "QuickView connected ({mode_label}): {init_w}x{init_h}"
     ));
 
-    let _ = reader.set_read_timeout(Some(Duration::from_millis(35)));
+    let _ = reader.set_read_timeout(Some(Duration::from_millis(20)));
+    let is_relay = mode_label == "中继";
+    if bitrate_kbps == 0 && is_relay {
+        state
+            .qv_bitrate_kbps
+            .store(ANDROID_RELAY_AUTO_BITRATE_KBPS, Ordering::Relaxed);
+    }
     let mut writer = reader.try_clone()?;
     let writer_state = Arc::clone(state);
     let writer_handle = std::thread::Builder::new()
@@ -172,7 +314,7 @@ fn run_inner(
                     for _ in input.try_iter().take(128) {}
                     out.push_str("r\n");
                 } else {
-                    let first = input.recv_timeout(Duration::from_millis(35)).ok();
+                    let first = input.recv_timeout(Duration::from_millis(15)).ok();
                     for batch in first.into_iter().chain(input.try_iter().take(63)) {
                         for msg in batch {
                             match msg {
@@ -251,7 +393,15 @@ fn run_inner(
                 }
                 let req_br = writer_state.qv_bitrate_kbps.swap(-1, Ordering::Relaxed);
                 if req_br >= 0 {
-                    let _ = writeln!(out, "B {req_br}");
+                    let effective = if req_br == 0 && is_relay {
+                        ANDROID_RELAY_AUTO_BITRATE_KBPS
+                    } else {
+                        req_br
+                    };
+                    let _ = writeln!(out, "B {effective}");
+                }
+                if writer_state.qv_idr_pending.swap(false, Ordering::Relaxed) && !suppressed {
+                    out.push_str("P 0\n");
                 }
                 if writer_state.qv_sas_pending.swap(false, Ordering::Relaxed) {
                     out.push_str("SAS\n");
@@ -264,13 +414,9 @@ fn run_inner(
             let _ = writer.shutdown(Shutdown::Both);
         })?;
 
-struct CachedFrame {
-    w: u16,
-    h: u16,
-    rgba: Vec<u8>,
-}
-
-    let mut decoder = crate::egfx::create_android_h264_decoder()?;
+    let mut decoder = ActiveDecoder::WaitingSurface;
+    sync_surface_decoder(&mut decoder, state, init_w, init_h, false);
+    state.surface_dirty.store(false, Ordering::Release);
     let audio = AudioPlayback::new();
     let mut pcm_scratch = Vec::new();
     let mut payload = Vec::new();
@@ -286,6 +432,7 @@ struct CachedFrame {
     };
     let mut traffic_window_start = Instant::now();
     let mut traffic_window_total = 0u64;
+    let mut read_timeout_ms: u64 = 20;
     let mut remote_eof = false;
 
     while !state.cancelled.load(Ordering::Relaxed) {
@@ -303,27 +450,35 @@ struct CachedFrame {
             traffic_window_start = t_now;
         }
 
-        if state.surface_dirty.swap(false, Ordering::AcqRel)
-            && let Some(cached) = &last_frame
-            && !state.output_suppressed.load(Ordering::Relaxed)
-        {
-            present_frame(&mut ps, state, cached.w, cached.h, &cached.rgba);
+        if state.surface_dirty.swap(false, Ordering::AcqRel) {
+            sync_surface_decoder(
+                &mut decoder,
+                state,
+                ps.cur_w.max(init_w),
+                ps.cur_h.max(init_h),
+                true,
+            );
+            if matches!(decoder, ActiveDecoder::Cpu { .. })
+                && let Some(cached) = &last_frame
+                && !state.output_suppressed.load(Ordering::Relaxed)
+            {
+                present_frame(&mut ps, state, cached.w, cached.h, &cached.rgba);
+            }
         }
 
-        while let Some(res) = decoder.poll_decoded() {
-            if let Ok(DecodedPicture::Rgba(pic)) = res {
-                let fw = u16::try_from(pic.width()).unwrap_or(0);
-                let fh = u16::try_from(pic.height()).unwrap_or(0);
-                let suppressed = state.output_suppressed.load(Ordering::Relaxed);
-                if !suppressed && Instant::now() >= ps.next_present {
-                    present_frame(&mut ps, state, fw, fh, pic.data());
-                }
-                last_frame = Some(CachedFrame {
-                    w: fw,
-                    h: fh,
-                    rgba: pic.data().to_vec(),
-                });
-            }
+        poll_and_present(
+            &mut decoder,
+            &mut ps,
+            state,
+            init_w,
+            init_h,
+            &mut last_frame,
+        );
+
+        let want_timeout_ms = if decoder.has_pending() { 2 } else { 20 };
+        if want_timeout_ms != read_timeout_ms {
+            let _ = reader.set_read_timeout(Some(Duration::from_millis(want_timeout_ms)));
+            read_timeout_ms = want_timeout_ms;
         }
 
         let mut pkt_hdr = [0u8; 16];
@@ -400,28 +555,71 @@ struct CachedFrame {
             FLAG_CLIP_FILE => {
                 // File clipboard is desktop-only for now; discard cleanly.
             }
-            0 => match decoder.submit(&payload) {
-                Ok(DecodeStatus::Ready(DecodedPicture::Rgba(pic))) => {
-                    let fw = u16::try_from(pic.width()).unwrap_or(0);
-                    let fh = u16::try_from(pic.height()).unwrap_or(0);
-                    let suppressed = state.output_suppressed.load(Ordering::Relaxed);
-                    if !suppressed && Instant::now() >= ps.next_present {
-                        present_frame(&mut ps, state, fw, fh, pic.data());
+            0 => {
+                match &mut decoder {
+                    ActiveDecoder::Surface(s) => {
+                        if let Err(err) = s.submit(&payload) {
+                            runner::android_log(&format!(
+                                "QuickView Surface submit error: {err}, resetting"
+                            ));
+                            decoder = ActiveDecoder::WaitingSurface;
+                            sync_surface_decoder(
+                                &mut decoder,
+                                state,
+                                ps.cur_w.max(init_w),
+                                ps.cur_h.max(init_h),
+                                true,
+                            );
+                        }
                     }
-                    last_frame = Some(CachedFrame {
-                        w: fw,
-                        h: fh,
-                        rgba: pic.data().to_vec(),
-                    });
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    runner::android_log(&format!("QuickView H264 decode error: {err}, resetting"));
-                    if let Ok(next_dec) = crate::egfx::create_android_h264_decoder() {
-                        decoder = next_dec;
+                    ActiveDecoder::Cpu { dec, pending } => match dec.submit(&payload) {
+                        Ok(DecodeStatus::Ready(DecodedPicture::Rgba(pic))) => {
+                            *pending = false;
+                            let fw = u16::try_from(pic.width()).unwrap_or(0);
+                            let fh = u16::try_from(pic.height()).unwrap_or(0);
+                            let suppressed = state.output_suppressed.load(Ordering::Relaxed);
+                            if !suppressed {
+                                present_frame(&mut ps, state, fw, fh, pic.data());
+                            }
+                            last_frame = Some(CachedFrame {
+                                w: fw,
+                                h: fh,
+                                rgba: pic.data().to_vec(),
+                            });
+                        }
+                        Ok(DecodeStatus::Pending) => {
+                            *pending = true;
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            runner::android_log(&format!(
+                                "QuickView H264 decode error: {err}, resetting"
+                            ));
+                            if let Ok(next_dec) = crate::egfx::create_android_h264_decoder() {
+                                *dec = next_dec;
+                                *pending = false;
+                            }
+                        }
+                    },
+                    ActiveDecoder::WaitingSurface => {
+                        sync_surface_decoder(
+                            &mut decoder,
+                            state,
+                            ps.cur_w.max(init_w),
+                            ps.cur_h.max(init_h),
+                            true,
+                        );
                     }
                 }
-            },
+                poll_and_present(
+                    &mut decoder,
+                    &mut ps,
+                    state,
+                    init_w,
+                    init_h,
+                    &mut last_frame,
+                );
+            }
             _ => {}
         }
     }

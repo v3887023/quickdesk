@@ -27,6 +27,7 @@ struct ANativeWindowBuffer {
 #[link(name = "android")]
 unsafe extern "C" {
     fn ANativeWindow_fromSurface(env: *mut c_void, surface: jni::sys::jobject) -> *mut ANativeWindow;
+    fn ANativeWindow_acquire(window: *mut ANativeWindow);
     fn ANativeWindow_release(window: *mut ANativeWindow);
     fn ANativeWindow_setBuffersGeometry(
         window: *mut ANativeWindow,
@@ -42,6 +43,30 @@ unsafe extern "C" {
     fn ANativeWindow_unlockAndPost(window: *mut ANativeWindow) -> i32;
 }
 
+pub struct AcquiredNativeWindow {
+    window: NonNull<ANativeWindow>,
+}
+
+// SAFETY: ANativeWindow 引用计数由 NDK 内部线程安全管理，且仅在单一解码器线程持有使用。
+unsafe impl Send for AcquiredNativeWindow {}
+
+impl AcquiredNativeWindow {
+    pub fn as_ptr(&self) -> *mut c_void {
+        self.window.as_ptr().cast()
+    }
+
+    pub fn id(&self) -> usize {
+        self.window.as_ptr() as usize
+    }
+}
+
+impl Drop for AcquiredNativeWindow {
+    fn drop(&mut self) {
+        // SAFETY: 与 `ANativeWindow_acquire` 配对释放引用计数。
+        unsafe { ANativeWindow_release(self.window.as_ptr()) };
+    }
+}
+
 pub struct NativeSurface {
     window: NonNull<ANativeWindow>,
     configured: (u16, u16),
@@ -51,6 +76,14 @@ pub struct NativeSurface {
 unsafe impl Send for NativeSurface {}
 
 impl NativeSurface {
+    pub fn acquire_handle(&self) -> AcquiredNativeWindow {
+        // SAFETY: `self.window` 在 `&self` 生命周期内有效。
+        unsafe { ANativeWindow_acquire(self.window.as_ptr()) };
+        AcquiredNativeWindow {
+            window: self.window,
+        }
+    }
+
     pub fn from_surface(env: &JNIEnv, surface: &JObject) -> Option<Self> {
         if surface.is_null() {
             return None;

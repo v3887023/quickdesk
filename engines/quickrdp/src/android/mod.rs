@@ -4,7 +4,7 @@ mod clipboard;
 mod quickview_proto;
 mod quickview_runner;
 mod runner;
-mod surface;
+pub(crate) mod surface;
 
 use std::sync::{
     Arc, Mutex,
@@ -52,6 +52,8 @@ pub(super) struct Connection {
     pub(super) clipboard: AndroidClipboard,
     pub qv_bitrate_kbps: AtomicI32,
     pub qv_sas_pending: AtomicBool,
+    pub qv_idr_pending: AtomicBool,
+    pub is_quickview: bool,
     pub status: Mutex<String>,
 }
 
@@ -197,6 +199,8 @@ extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_start(
             clipboard,
             qv_bitrate_kbps: AtomicI32::new(-1),
             qv_sas_pending: AtomicBool::new(false),
+            qv_idr_pending: AtomicBool::new(false),
+            is_quickview: false,
             status: Mutex::new("正在连接…".into()),
         });
         let worker = Arc::clone(&state);
@@ -273,6 +277,8 @@ extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_startQuickView(
             clipboard,
             qv_bitrate_kbps: AtomicI32::new(-1),
             qv_sas_pending: AtomicBool::new(false),
+            qv_idr_pending: AtomicBool::new(false),
+            is_quickview: true,
             status: Mutex::new("正在连接 QuickView…".into()),
         });
         let worker = Arc::clone(&state);
@@ -339,11 +345,15 @@ extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_resize(
 
 #[unsafe(no_mangle)]
 extern "system" fn Java_com_quickdesk_androiddev_RdpBridge_stop(_: JNIEnv, _: JClass) {
+    let mut was_quickview = false;
     if let Some(connection) = CURRENT.lock().expect("Android connection lock").take() {
+        was_quickview = connection.is_quickview;
         connection.cancelled.store(true, Ordering::Relaxed);
         connection.wake.signal();
     }
-    if let Some(surface) = SURFACE.lock().expect("Android surface lock").as_mut() {
+    if !was_quickview
+        && let Some(surface) = SURFACE.lock().expect("Android surface lock").as_mut()
+    {
         surface.clear();
     }
 }

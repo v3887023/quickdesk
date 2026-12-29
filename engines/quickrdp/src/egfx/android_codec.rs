@@ -1305,10 +1305,295 @@ mod ndk_impl {
             "failed to configure AMediaCodec video/avc with any YUV420 format",
         ))
     }
+
+    fn open_surface_codec(
+        window_ptr: *mut c_void,
+        init_w: u16,
+        init_h: u16,
+    ) -> DecoderResult<*mut AMediaCodec> {
+        let w = i32::from(init_w.max(16));
+        let h = i32::from(init_h.max(16));
+        let mut last_err = String::new();
+        for round in 0..2 {
+            if round > 0 {
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            for low_latency_full in [true, false] {
+                // SAFETY: NDK `video/avc` MIME 字符串。
+                let codec = unsafe { AMediaCodec_createDecoderByType(c"video/avc".as_ptr()) };
+                if codec.is_null() {
+                    return Err(DecoderError::msg(
+                        "AMediaCodec_createDecoderByType(video/avc) returned null",
+                    ));
+                }
+                let format = unsafe { AMediaFormat_new() };
+                if format.is_null() {
+                    unsafe { AMediaCodec_delete(codec) };
+                    return Err(DecoderError::msg("AMediaFormat_new returned null"));
+                }
+                unsafe {
+                    AMediaFormat_setString(format, c"mime".as_ptr(), c"video/avc".as_ptr());
+                    AMediaFormat_setInt32(format, c"width".as_ptr(), w);
+                    AMediaFormat_setInt32(format, c"height".as_ptr(), h);
+                    AMediaFormat_setInt32(format, c"max-width".as_ptr(), 3840);
+                    AMediaFormat_setInt32(format, c"max-height".as_ptr(), 2160);
+                    AMediaFormat_setInt32(format, c"low-latency".as_ptr(), 1);
+                    if low_latency_full {
+                        AMediaFormat_setInt32(format, c"priority".as_ptr(), 0);
+                        AMediaFormat_setInt32(format, c"frame-rate".as_ptr(), 60);
+                        AMediaFormat_setInt32(format, c"operating-rate".as_ptr(), 60);
+                        AMediaFormat_setInt32(
+                            format,
+                            c"vendor.qti-ext-dec-low-latency.enable".as_ptr(),
+                            1,
+                        );
+                        AMediaFormat_setInt32(
+                            format,
+                            c"vendor.rtc-ext-dec-low-latency.enable".as_ptr(),
+                            1,
+                        );
+                    }
+                }
+                let cfg_status = unsafe {
+                    AMediaCodec_configure(codec, format, window_ptr, ptr::null_mut(), 0)
+                };
+                unsafe { AMediaFormat_delete(format) };
+                if cfg_status != 0 {
+                    last_err = format!("AMediaCodec_configure(surface) 失败: {cfg_status}");
+                    crate::android::log_info(&last_err);
+                    unsafe { AMediaCodec_delete(codec) };
+                    continue;
+                }
+                let start_status = unsafe { AMediaCodec_start(codec) };
+                if start_status != 0 {
+                    last_err = format!("AMediaCodec_start(surface) 失败: {start_status}");
+                    crate::android::log_info(&last_err);
+                    unsafe { AMediaCodec_delete(codec) };
+                    continue;
+                }
+                crate::android::log_info(&format!(
+                    "AMediaCodec Surface 零拷贝 H.264 解码器已启动 ({w}x{h}, full_ll={low_latency_full}, round={round})"
+                ));
+                return Ok(codec);
+            }
+        }
+        Err(DecoderError::msg(if last_err.is_empty() {
+            "failed to configure AMediaCodec Surface video/avc".to_string()
+        } else {
+            last_err
+        }))
+    }
+
+    pub struct AndroidSurfaceH264Decoder {
+        codec: *mut AMediaCodec,
+        window: crate::android::surface::AcquiredNativeWindow,
+        output_format: YuvOutputFormat,
+        fallback_w: u16,
+        fallback_h: u16,
+        pts_us: u64,
+        frames_decoded: u64,
+        pending_submitted: VecDeque<Instant>,
+        annex_b: Vec<u8>,
+    }
+
+    // SAFETY: `AMediaCodec` 与 `AcquiredNativeWindow` 均仅在当前解码线程独占使用，且释放顺序由 Drop 保证。
+    unsafe impl Send for AndroidSurfaceH264Decoder {}
+
+    impl AndroidSurfaceH264Decoder {
+        pub fn new(
+            window: crate::android::surface::AcquiredNativeWindow,
+            init_w: u16,
+            init_h: u16,
+        ) -> DecoderResult<Self> {
+            let codec = open_surface_codec(window.as_ptr(), init_w, init_h)?;
+            Ok(Self {
+                codec,
+                window,
+                output_format: YuvOutputFormat::default(),
+                fallback_w: init_w,
+                fallback_h: init_h,
+                pts_us: 0,
+                frames_decoded: 0,
+                pending_submitted: VecDeque::new(),
+                annex_b: Vec::new(),
+            })
+        }
+
+        pub fn window_id(&self) -> usize {
+            self.window.id()
+        }
+
+        pub fn has_pending(&self) -> bool {
+            !self.pending_submitted.is_empty()
+        }
+
+        fn close_codec(&mut self) {
+            self.pending_submitted.clear();
+            if !self.codec.is_null() {
+                // SAFETY: 必须先停止并销毁绑定了 Surface 的 MediaCodec，再释放 `self.window`。
+                unsafe {
+                    AMediaCodec_stop(self.codec);
+                    AMediaCodec_delete(self.codec);
+                }
+                self.codec = ptr::null_mut();
+            }
+        }
+
+        pub fn submit(&mut self, data: &[u8]) -> DecoderResult<()> {
+            if self.codec.is_null() {
+                return Err(DecoderError::msg("Surface AMediaCodec is closed"));
+            }
+            let input = if is_avc_format(data) {
+                avc_to_annex_b_into(data, &mut self.annex_b);
+                self.annex_b.as_slice()
+            } else {
+                data
+            };
+            if input.is_empty() {
+                return Err(DecoderError::msg("empty H.264 access unit"));
+            }
+
+            let mut input_idx = -1isize;
+            for _ in 0..5 {
+                input_idx = unsafe { AMediaCodec_dequeueInputBuffer(self.codec, INPUT_TIMEOUT_US) };
+                if input_idx >= 0 {
+                    break;
+                }
+                drain_nonblocking_for(self.codec, &mut self.output_format);
+            }
+            if input_idx < 0 {
+                return Err(DecoderError::msg(format!(
+                    "AMediaCodec(surface) dequeueInputBuffer timeout/error: {input_idx}"
+                )));
+            }
+
+            let mut cap = 0usize;
+            let ptr = unsafe { AMediaCodec_getInputBuffer(self.codec, input_idx as usize, &mut cap) };
+            if ptr.is_null() || cap < input.len() {
+                return Err(DecoderError::msg(format!(
+                    "AMediaCodec(surface) input buffer too small: cap={cap}, need={}",
+                    input.len()
+                )));
+            }
+            unsafe {
+                ptr::copy_nonoverlapping(input.as_ptr(), ptr, input.len());
+            }
+
+            let sent_pts = self.pts_us;
+            self.pts_us = self.pts_us.saturating_add(PTS_STEP_US);
+            let q_status = unsafe {
+                AMediaCodec_queueInputBuffer(
+                    self.codec,
+                    input_idx as usize,
+                    0,
+                    input.len(),
+                    sent_pts,
+                    0,
+                )
+            };
+            if q_status != 0 {
+                self.close_codec();
+                return Err(DecoderError::msg(format!(
+                    "AMediaCodec(surface) queueInputBuffer failed: {q_status}"
+                )));
+            }
+            if self.pending_submitted.len() >= 32 {
+                self.pending_submitted.pop_front();
+            }
+            self.pending_submitted.push_back(Instant::now());
+            Ok(())
+        }
+
+        pub fn poll_render(&mut self, render_enabled: bool) -> DecoderResult<Option<(u16, u16)>> {
+            let codec = self.codec;
+            if codec.is_null() {
+                return Ok(None);
+            }
+            let mut latest: Option<(usize, u32)> = None;
+            loop {
+                let mut info = AMediaCodecBufferInfo {
+                    offset: 0,
+                    size: 0,
+                    presentation_time_us: 0,
+                    flags: 0,
+                };
+                let out_idx = unsafe { AMediaCodec_dequeueOutputBuffer(codec, &mut info, 0) };
+                if out_idx >= 0 {
+                    let dec_ms = self
+                        .pending_submitted
+                        .pop_front()
+                        .map_or(0, |t| t.elapsed().as_millis().min(u128::from(u32::MAX)) as u32);
+                    let is_frame = (info.flags & (2 | 4)) == 0;
+                    if is_frame {
+                        if let Some((prev_idx, _)) = latest.replace((out_idx as usize, dec_ms)) {
+                            unsafe { AMediaCodec_releaseOutputBuffer(codec, prev_idx, false) };
+                        }
+                    } else {
+                        unsafe { AMediaCodec_releaseOutputBuffer(codec, out_idx as usize, false) };
+                    }
+                } else if out_idx == INFO_OUTPUT_FORMAT_CHANGED {
+                    update_output_format_for(codec, &mut self.output_format);
+                } else if out_idx == INFO_OUTPUT_BUFFERS_CHANGED {
+                    continue;
+                } else if out_idx == INFO_TRY_AGAIN_LATER {
+                    break;
+                } else {
+                    if let Some((prev_idx, _)) = latest.take() {
+                        unsafe { AMediaCodec_releaseOutputBuffer(codec, prev_idx, false) };
+                    }
+                    self.close_codec();
+                    return Err(DecoderError::msg(format!(
+                        "AMediaCodec(surface) dequeueOutputBuffer error: {out_idx}"
+                    )));
+                }
+            }
+
+            let Some((idx, dec_ms)) = latest else {
+                return Ok(None);
+            };
+            let rel_rc = unsafe { AMediaCodec_releaseOutputBuffer(codec, idx, render_enabled) };
+            if rel_rc != 0 {
+                return Err(DecoderError::msg(format!(
+                    "AMediaCodec(surface) releaseOutputBuffer failed: {rel_rc}"
+                )));
+            }
+            if !render_enabled {
+                return Ok(None);
+            }
+            super::LAST_DECODE_MS.store(dec_ms, std::sync::atomic::Ordering::Relaxed);
+            let w = if self.output_format.crop_width > 0 {
+                u16::try_from(self.output_format.crop_width).unwrap_or(self.fallback_w)
+            } else {
+                self.fallback_w
+            };
+            let h = if self.output_format.crop_height > 0 {
+                u16::try_from(self.output_format.crop_height).unwrap_or(self.fallback_h)
+            } else {
+                self.fallback_h
+            };
+            if self.frames_decoded == 0 || self.frames_decoded % 300 == 0 {
+                crate::android::log_info(&format!(
+                    "AMediaCodec Surface 直出 #{}: {}x{}, 耗时={}ms",
+                    self.frames_decoded + 1,
+                    w,
+                    h,
+                    dec_ms
+                ));
+            }
+            self.frames_decoded += 1;
+            Ok(Some((w, h)))
+        }
+    }
+
+    impl Drop for AndroidSurfaceH264Decoder {
+        fn drop(&mut self) {
+            self.close_codec();
+        }
+    }
 }
 
 #[cfg(target_os = "android")]
-pub use ndk_impl::AndroidMediaCodecH264Decoder;
+pub use ndk_impl::{AndroidMediaCodecH264Decoder, AndroidSurfaceH264Decoder};
 
 #[cfg(test)]
 mod tests {

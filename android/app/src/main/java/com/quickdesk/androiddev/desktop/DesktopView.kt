@@ -180,9 +180,20 @@ internal class DesktopView(context: Context) : FrameLayout(context) {
         textureView.alpha = 0f
         connectingView.visibility = View.VISIBLE
         connectingView.text = "正在连接…"
+        recreateSurface()
         val spec = computeTargetDisplaySpec()
         lastRequestedSpec = spec
         return spec
+    }
+
+    private fun recreateSurface() {
+        val st = textureView.surfaceTexture ?: return
+        if (!textureView.isAvailable) return
+        RdpBridge.setSurface(null)
+        activeSurface?.release()
+        val fresh = Surface(st)
+        activeSurface = fresh
+        RdpBridge.setSurface(fresh)
     }
 
     fun applyDisplayPreferences(prefs: DisplayPreferences) {
