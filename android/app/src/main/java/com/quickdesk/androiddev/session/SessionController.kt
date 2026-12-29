@@ -215,8 +215,12 @@ internal class SessionController(
         savedPassword: String = "",
         isMac: Boolean = false
     ): Boolean {
+        desktop.visibility = View.VISIBLE
         val (w, h, scale) = desktop.beginSessionSpec()
-        if (!RdpBridge.startQuickView(relay, w, h, scale, bitrateKbps)) return false
+        if (!RdpBridge.startQuickView(relay, w, h, scale, bitrateKbps)) {
+            desktop.visibility = View.GONE
+            return false
+        }
         val prefs = DisplayPreferences.load(context)
         RdpBridge.setPresentFps(prefs.targetFps)
         RdpBridge.setAudioMuted(prefs.audioMuted)
@@ -248,7 +252,6 @@ internal class SessionController(
         autoDetectTicks = 0
         inSession = true
         desktop.sessionActive = true
-        desktop.visibility = View.VISIBLE
         hud.showSessionHud(true)
         hud.updateStatus("正在连接 QuickView…")
         desktop.updateConnectingText("正在连接 QuickView…")

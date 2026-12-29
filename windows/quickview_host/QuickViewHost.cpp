@@ -540,8 +540,8 @@ int wmain(int argc, wchar_t **argv) {
                 if (!sendFramed(0x40000000u, 0, 0, cursorQvc1.data(), cursorQvc1.size()))
                     break;
             }
-            if (hasNewFrame || seq == 0) {
-                bool forceIdr = (seq == 0) || winInput.forceKeyframe.exchange(false, std::memory_order_relaxed);
+            bool forceIdr = (seq == 0) || winInput.forceKeyframe.exchange(false, std::memory_order_relaxed);
+            if (hasNewFrame || forceIdr) {
                 uint64_t ts = nowUs();
                 if (encoder.encode(capture.frameTexture(), ts, forceIdr, annexB) && !annexB.empty()) {
                     lastEncodeUs = ts;

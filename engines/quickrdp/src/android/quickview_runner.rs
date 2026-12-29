@@ -16,7 +16,7 @@ use ironrdp_egfx::decode::{DecodeStatus, DecodedPicture, H264Decoder};
 use quickdesk_relay_core::{ControllerProfile, QuickViewSession};
 
 use super::quickview_proto::{
-    encode_base64, f32_stereo_to_i16_le, qvc1_to_pointer_rgba, scancode_to_vk,
+    encode_base64, f32_stereo_to_i16_le, is_h264_idr, qvc1_to_pointer_rgba, scancode_to_vk,
     wheel_units_to_qv_steps,
 };
 use super::{Connection, SURFACE, runner};
@@ -105,7 +105,7 @@ fn sync_surface_decoder(
     init_w: u16,
     init_h: u16,
     request_idr: bool,
-) {
+) -> bool {
     let cur_id = SURFACE
         .lock()
         .expect("Android surface lock")
@@ -114,11 +114,12 @@ fn sync_surface_decoder(
     if let ActiveDecoder::Surface(s) = active
         && Some(s.window_id()) == cur_id
     {
-        return;
+        return false;
     }
     if cur_id.is_none() {
+        let changed = !matches!(active, ActiveDecoder::WaitingSurface);
         *active = ActiveDecoder::WaitingSurface;
-        return;
+        return changed;
     }
     // 必须先释放旧的 Surface MediaCodec，再让新解码器绑定新的 ANativeWindow。
     *active = ActiveDecoder::WaitingSurface;
@@ -128,7 +129,7 @@ fn sync_surface_decoder(
         .as_ref()
         .map(|s| s.acquire_handle());
     let Some(handle) = handle else {
-        return;
+        return false;
     };
     match crate::egfx::create_android_surface_h264_decoder(handle, init_w, init_h) {
         Ok(dec) => {
@@ -136,6 +137,7 @@ fn sync_surface_decoder(
             if request_idr {
                 state.qv_idr_pending.store(true, Ordering::Relaxed);
             }
+            true
         }
         Err(err) => {
             runner::android_log(&format!(
@@ -149,8 +151,63 @@ fn sync_surface_decoder(
                 if request_idr {
                     state.qv_idr_pending.store(true, Ordering::Relaxed);
                 }
+                true
+            } else {
+                false
             }
         }
+    }
+}
+
+fn submit_video_au(
+    decoder: &mut ActiveDecoder,
+    au: &[u8],
+    state: &Connection,
+    ps: &mut PresentState,
+    init_w: u16,
+    init_h: u16,
+    last_frame: &mut Option<CachedFrame>,
+) -> bool {
+    match decoder {
+        ActiveDecoder::Surface(s) => {
+            if let Err(err) = s.submit(au) {
+                runner::android_log(&format!("QuickView Surface submit error: {err}, resetting"));
+                *decoder = ActiveDecoder::WaitingSurface;
+                sync_surface_decoder(decoder, state, ps.cur_w.max(init_w), ps.cur_h.max(init_h), true);
+                return false;
+            }
+            true
+        }
+        ActiveDecoder::Cpu { dec, pending } => match dec.submit(au) {
+            Ok(DecodeStatus::Ready(DecodedPicture::Rgba(pic))) => {
+                *pending = false;
+                let fw = u16::try_from(pic.width()).unwrap_or(0);
+                let fh = u16::try_from(pic.height()).unwrap_or(0);
+                if !state.output_suppressed.load(Ordering::Relaxed) {
+                    present_frame(ps, state, fw, fh, pic.data());
+                }
+                *last_frame = Some(CachedFrame {
+                    w: fw,
+                    h: fh,
+                    rgba: pic.data().to_vec(),
+                });
+                true
+            }
+            Ok(DecodeStatus::Pending) => {
+                *pending = true;
+                true
+            }
+            Ok(_) => true,
+            Err(err) => {
+                runner::android_log(&format!("QuickView H264 decode error: {err}, resetting"));
+                if let Ok(next_dec) = crate::egfx::create_android_h264_decoder() {
+                    *dec = next_dec;
+                    *pending = false;
+                }
+                false
+            }
+        },
+        ActiveDecoder::WaitingSurface => false,
     }
 }
 
@@ -434,6 +491,10 @@ fn run_inner(
     let mut traffic_window_total = 0u64;
     let mut read_timeout_ms: u64 = 20;
     let mut remote_eof = false;
+    let mut last_idr: Option<Vec<u8>> = None;
+    let mut awaiting_idr = true;
+    let mut missed_frames_after_idr = false;
+    let mut ever_submitted_video = false;
 
     while !state.cancelled.load(Ordering::Relaxed) {
         let (rx_total, tx_total) = qv.traffic_bytes();
@@ -451,13 +512,42 @@ fn run_inner(
         }
 
         if state.surface_dirty.swap(false, Ordering::AcqRel) {
-            sync_surface_decoder(
+            let changed = sync_surface_decoder(
                 &mut decoder,
                 state,
                 ps.cur_w.max(init_w),
                 ps.cur_h.max(init_h),
-                true,
+                ever_submitted_video,
             );
+            if changed && !matches!(decoder, ActiveDecoder::WaitingSurface) {
+                awaiting_idr = true;
+                if let Some(idr) = last_idr.as_deref() {
+                    if !ever_submitted_video && !missed_frames_after_idr {
+                        if submit_video_au(
+                            &mut decoder,
+                            idr,
+                            state,
+                            &mut ps,
+                            init_w,
+                            init_h,
+                            &mut last_frame,
+                        ) {
+                            awaiting_idr = false;
+                            ever_submitted_video = true;
+                        }
+                    } else {
+                        let _ = submit_video_au(
+                            &mut decoder,
+                            idr,
+                            state,
+                            &mut ps,
+                            init_w,
+                            init_h,
+                            &mut last_frame,
+                        );
+                    }
+                }
+            }
             if matches!(decoder, ActiveDecoder::Cpu { .. })
                 && let Some(cached) = &last_frame
                 && !state.output_suppressed.load(Ordering::Relaxed)
@@ -556,59 +646,86 @@ fn run_inner(
                 // File clipboard is desktop-only for now; discard cleanly.
             }
             0 => {
-                match &mut decoder {
-                    ActiveDecoder::Surface(s) => {
-                        if let Err(err) = s.submit(&payload) {
-                            runner::android_log(&format!(
-                                "QuickView Surface submit error: {err}, resetting"
-                            ));
-                            decoder = ActiveDecoder::WaitingSurface;
-                            sync_surface_decoder(
-                                &mut decoder,
-                                state,
-                                ps.cur_w.max(init_w),
-                                ps.cur_h.max(init_h),
-                                true,
-                            );
-                        }
+                let is_idr = is_h264_idr(&payload);
+                if is_idr {
+                    last_idr = Some(payload.clone());
+                    missed_frames_after_idr = false;
+                }
+                if matches!(decoder, ActiveDecoder::WaitingSurface) {
+                    if sync_surface_decoder(
+                        &mut decoder,
+                        state,
+                        ps.cur_w.max(init_w),
+                        ps.cur_h.max(init_h),
+                        ever_submitted_video,
+                    ) {
+                        awaiting_idr = true;
+                    } else if !is_idr && last_idr.is_some() {
+                        missed_frames_after_idr = true;
                     }
-                    ActiveDecoder::Cpu { dec, pending } => match dec.submit(&payload) {
-                        Ok(DecodeStatus::Ready(DecodedPicture::Rgba(pic))) => {
-                            *pending = false;
-                            let fw = u16::try_from(pic.width()).unwrap_or(0);
-                            let fh = u16::try_from(pic.height()).unwrap_or(0);
-                            let suppressed = state.output_suppressed.load(Ordering::Relaxed);
-                            if !suppressed {
-                                present_frame(&mut ps, state, fw, fh, pic.data());
+                }
+                if !matches!(decoder, ActiveDecoder::WaitingSurface) {
+                    if awaiting_idr {
+                        if is_idr {
+                            if submit_video_au(
+                                &mut decoder,
+                                &payload,
+                                state,
+                                &mut ps,
+                                init_w,
+                                init_h,
+                                &mut last_frame,
+                            ) {
+                                awaiting_idr = false;
+                                ever_submitted_video = true;
+                            } else {
+                                state.qv_idr_pending.store(true, Ordering::Relaxed);
                             }
-                            last_frame = Some(CachedFrame {
-                                w: fw,
-                                h: fh,
-                                rgba: pic.data().to_vec(),
-                            });
-                        }
-                        Ok(DecodeStatus::Pending) => {
-                            *pending = true;
-                        }
-                        Ok(_) => {}
-                        Err(err) => {
-                            runner::android_log(&format!(
-                                "QuickView H264 decode error: {err}, resetting"
-                            ));
-                            if let Ok(next_dec) = crate::egfx::create_android_h264_decoder() {
-                                *dec = next_dec;
-                                *pending = false;
+                        } else if !ever_submitted_video
+                            && !missed_frames_after_idr
+                            && let Some(idr) = last_idr.as_deref()
+                        {
+                            let ok_idr = submit_video_au(
+                                &mut decoder,
+                                idr,
+                                state,
+                                &mut ps,
+                                init_w,
+                                init_h,
+                                &mut last_frame,
+                            );
+                            let ok_p = ok_idr
+                                && submit_video_au(
+                                    &mut decoder,
+                                    &payload,
+                                    state,
+                                    &mut ps,
+                                    init_w,
+                                    init_h,
+                                    &mut last_frame,
+                                );
+                            if ok_p {
+                                awaiting_idr = false;
+                                ever_submitted_video = true;
+                            } else {
+                                awaiting_idr = true;
+                                state.qv_idr_pending.store(true, Ordering::Relaxed);
                             }
+                        } else {
+                            // 丢弃未建立参考帧前的 P 帧，防止解码器在全 0 绿屏缓冲上渲染。
+                            state.qv_idr_pending.store(true, Ordering::Relaxed);
                         }
-                    },
-                    ActiveDecoder::WaitingSurface => {
-                        sync_surface_decoder(
-                            &mut decoder,
-                            state,
-                            ps.cur_w.max(init_w),
-                            ps.cur_h.max(init_h),
-                            true,
-                        );
+                    } else if !submit_video_au(
+                        &mut decoder,
+                        &payload,
+                        state,
+                        &mut ps,
+                        init_w,
+                        init_h,
+                        &mut last_frame,
+                    ) {
+                        awaiting_idr = true;
+                        state.qv_idr_pending.store(true, Ordering::Relaxed);
                     }
                 }
                 poll_and_present(
