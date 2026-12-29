@@ -14,10 +14,11 @@ static ComPtr<ID3D11ShaderResourceView> yView, uvView;
 static ComPtr<ID3D11VertexShader> vs;
 static ComPtr<ID3D11PixelShader> ps;
 static ComPtr<ID3D11SamplerState> linear;
-static ComPtr<ID3D11Buffer> sharpParams;
+static ComPtr<ID3D11Buffer> scaleParams;
 static ComPtr<ID3D11RenderTargetView> target;
-struct SharpParams {
-    float texelX, texelY, strength, pad;
+struct ScaleParams {
+    float srcW, srcH, dstW, dstH;
+    float mode, sharpStrength, pad0, pad1;
 };
 static UINT screenW, screenH;
 bool hasImage = false;
@@ -60,19 +61,78 @@ Vertex mainVS(uint n:SV_VertexID){
 Texture2D<float> Y:register(t0);
 Texture2D<float2> UV:register(t1);
 SamplerState S:register(s0);
-cbuffer Sharp:register(b0){ float2 texel; float strength; float _pad; };
+cbuffer Scale:register(b0){ float2 srcSize; float2 dstSize; float mode; float sharpStrength; float2 _pad; };
+static const float PI = 3.14159265359;
+float lanczos2(float x){
+    float ax=abs(x);
+    if(ax<1e-5) return 1.0;
+    if(ax>=2.0) return 0.0;
+    float px=PI*x;
+    float hx=0.5*px;
+    return (sin(px)/px)*(sin(hx)/hx);
+}
 float4 mainPS(Vertex v):SV_Target{
-    float yc=Y.Sample(S,v.uv);
-    if(strength>0.001){
-        float yn=Y.Sample(S,v.uv+float2(0,-texel.y));
-        float ys=Y.Sample(S,v.uv+float2(0,texel.y));
-        float yw=Y.Sample(S,v.uv+float2(-texel.x,0));
-        float ye=Y.Sample(S,v.uv+float2(texel.x,0));
-        float avg=0.25*(yn+ys+yw+ye);
-        float sharp=yc+strength*(yc-avg);
-        float lo=min(yc,min(min(yn,ys),min(yw,ye)));
-        float hi=max(yc,max(max(yn,ys),max(yw,ye)));
-        yc=clamp(sharp,lo,hi);
+    float yc;
+    if(mode<0.5){
+        yc=Y.Sample(S,v.uv);
+    }else{
+        float2 pos=v.uv*srcSize-0.5;
+        int2 base=int2(floor(pos));
+        float2 f=pos-float2(base);
+        int2 maxCoord=int2(srcSize)-1;
+        float2 ratio=srcSize/max(dstSize,float2(1.0,1.0));
+        float maxRatio=max(ratio.x,ratio.y);
+        float sum=0.0;
+        float wsum=0.0;
+        float loRaw=1.0;
+        float hiRaw=0.0;
+        if(maxRatio<=1.15){
+            float2 invScale=1.0/max(float2(1.0,1.0),ratio*0.94);
+            float wx[4],wy[4];
+            [unroll] for(int i=0;i<4;i++){
+                float off=float(i-1);
+                wx[i]=lanczos2((off-f.x)*invScale.x);
+                wy[i]=lanczos2((off-f.y)*invScale.y);
+            }
+            [unroll] for(int dy=0;dy<4;dy++){
+                [unroll] for(int dx=0;dx<4;dx++){
+                    float s=Y.Load(int3(clamp(base+int2(dx-1,dy-1),int2(0,0),maxCoord),0));
+                    float w=wx[dx]*wy[dy];
+                    sum+=s*w;
+                    wsum+=w;
+                    if((dx==1||dx==2)&&(dy==1||dy==2)){
+                        loRaw=min(loRaw,s);
+                        hiRaw=max(hiRaw,s);
+                    }
+                }
+            }
+        }else{
+            float2 invScale=1.0/clamp(ratio*0.92,float2(1.0,1.0),float2(1.5,1.5));
+            float wx[6],wy[6];
+            [unroll] for(int i=0;i<6;i++){
+                float off=float(i-2);
+                wx[i]=lanczos2((off-f.x)*invScale.x);
+                wy[i]=lanczos2((off-f.y)*invScale.y);
+            }
+            [unroll] for(int dy=0;dy<6;dy++){
+                [unroll] for(int dx=0;dx<6;dx++){
+                    float s=Y.Load(int3(clamp(base+int2(dx-2,dy-2),int2(0,0),maxCoord),0));
+                    float w=wx[dx]*wy[dy];
+                    sum+=s*w;
+                    wsum+=w;
+                    if(dx>=1&&dx<=4&&dy>=1&&dy<=4){
+                        loRaw=min(loRaw,s);
+                        hiRaw=max(hiRaw,s);
+                    }
+                }
+            }
+        }
+        float yL=(wsum>1e-5)?(sum/wsum):Y.Sample(S,v.uv);
+        yc=lerp(yL,clamp(yL,loRaw,hiRaw),0.70);
+        if(sharpStrength>0.001){
+            float yB=Y.Sample(S,v.uv);
+            yc=clamp(yc+sharpStrength*(yc-yB),loRaw,hiRaw);
+        }
     }
     float y=(yc-16.0/255)*(255.0/219);
     float2 c=(UV.Sample(S,v.uv)-128.0/255)*(255.0/224);
@@ -136,10 +196,10 @@ void initGpu() {
     sampler.MaxLOD = D3D11_FLOAT32_MAX;
     OK(gpu->CreateSamplerState(&sampler, &linear));
     D3D11_BUFFER_DESC cb{};
-    cb.ByteWidth = sizeof(SharpParams);
+    cb.ByteWidth = sizeof(ScaleParams);
     cb.Usage = D3D11_USAGE_DEFAULT;
     cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    OK(gpu->CreateBuffer(&cb, nullptr, &sharpParams));
+    OK(gpu->CreateBuffer(&cb, nullptr, &scaleParams));
 }
 
 static void saveBMP() {
@@ -269,10 +329,17 @@ void draw(bool fresh, bool capture) {
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->VSSetShader(vs.Get(), nullptr, 0);
     ctx->PSSetShader(ps.Get(), nullptr, 0);
-    SharpParams sp{1.0f / float(width), 1.0f / float(height),
-                   (UINT(viewport.Width) != width || UINT(viewport.Height) != height) ? 0.22f : 0.0f, 0.0f};
-    ctx->UpdateSubresource(sharpParams.Get(), 0, nullptr, &sp, 0, 0);
-    ctx->PSSetConstantBuffers(0, 1, sharpParams.GetAddressOf());
+    bool exact = (UINT(viewport.Width) == width && UINT(viewport.Height) == height);
+    bool downscale = (viewport.Width < float(width) || viewport.Height < float(height));
+    ScaleParams sp{
+        float(width), float(height),
+        viewport.Width, viewport.Height,
+        exact ? 0.0f : 1.0f,
+        exact ? 0.0f : (downscale ? 0.25f : 0.15f),
+        0.0f, 0.0f
+    };
+    ctx->UpdateSubresource(scaleParams.Get(), 0, nullptr, &sp, 0, 0);
+    ctx->PSSetConstantBuffers(0, 1, scaleParams.GetAddressOf());
     ctx->PSSetSamplers(0, 1, linear.GetAddressOf());
     ID3D11ShaderResourceView *views[] = {yView.Get(), uvView.Get()};
     ctx->PSSetShaderResources(0, 2, views);
