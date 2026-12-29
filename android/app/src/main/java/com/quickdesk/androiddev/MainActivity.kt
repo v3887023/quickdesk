@@ -133,7 +133,8 @@ class MainActivity : AppCompatActivity() {
             onCancelReconnect = { session.cancelReconnect() },
             onSetQuickViewBitrate = { kbps -> RdpBridge.setQuickViewBitrate(kbps) },
             onSendSas = { RdpBridge.sendSas() },
-            onQuickLogin = { handleQuickLogin() }
+            onQuickLogin = { handleQuickLogin() },
+            onDismissQuickLogin = { session.cancelQuickUnlock() }
         )
         desktop.onDesktopSizeChanged = { w, h -> hud.updateActualResolution(w, h) }
 
@@ -581,7 +582,13 @@ class MainActivity : AppCompatActivity() {
         hud.setQuickViewMode(entry.isQuickView(), entry.os == DeviceEntry.OS_MACOS)
         applyOrientationPreference(effective.orientationMode, inSession = true)
         val started = if (entry.isQuickView()) {
-            session.startQuickView(entry.relayJson, entry.id, 0)
+            session.startQuickView(
+                entry.relayJson,
+                entry.id,
+                0,
+                entry.password,
+                entry.os == DeviceEntry.OS_MACOS
+            )
         } else {
             session.start(entry.host, entry.port, entry.username, entry.password, entry.fingerprint, entry.relayJson, entry.id)
         }
@@ -616,6 +623,7 @@ class MainActivity : AppCompatActivity() {
                 activeDevice = devices.firstOrNull { it.id == dev.id } ?: dev.copy(password = password)
                 homeView.updateDevices(devices, onlineStates)
             }
+            session.updateSavedPassword(password)
             session.quickUnlock(password, isMac)
         }
     }

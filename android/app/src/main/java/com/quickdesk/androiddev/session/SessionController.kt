@@ -31,7 +31,9 @@ internal class SessionController(
         val pin: String,
         val relay: String,
         val protocol: String = DeviceEntry.PROTO_RDP,
-        val bitrateKbps: Int = 0
+        val bitrateKbps: Int = 0,
+        val savedPassword: String = "",
+        val isMac: Boolean = false
     )
 
     private val ui = Handler(Looper.getMainLooper())
@@ -49,6 +51,11 @@ internal class SessionController(
     private var appInBackground = false
     private var quickLoginPromptShown = false
     private var quickUnlockToken = 0
+    private var quickUnlockAttemptCount = 0
+    private var quickUnlockBusy = false
+    private var autoDetectDone = false
+    private var autoDetectHits = 0
+    private var autoDetectTicks = 0
     var inSession: Boolean = false
         private set
 
@@ -85,6 +92,40 @@ internal class SessionController(
                 ) {
                     quickLoginPromptShown = true
                     hud.showQuickLoginBanner(true)
+                }
+                val params = activeParams
+                if (params != null &&
+                    params.protocol == DeviceEntry.PROTO_QUICKVIEW &&
+                    quickLoginPromptShown &&
+                    !autoDetectDone &&
+                    !quickUnlockBusy &&
+                    !params.isMac &&
+                    params.savedPassword.isNotEmpty()
+                ) {
+                    autoDetectTicks += 1
+                    if (autoDetectTicks % 3 == 0) {
+                        val checkNum = autoDetectTicks / 3
+                        if (checkNum > 50) {
+                            autoDetectDone = true
+                        } else if (isWindowsPasswordBoxVisible()) {
+                            autoDetectHits += 1
+                            if (autoDetectHits >= 2) {
+                                autoDetectDone = true
+                                quickUnlockBusy = true
+                                quickUnlockAttemptCount += 1
+                                quickUnlockToken += 1
+                                val token = quickUnlockToken
+                                submitPasswordAndVerify(
+                                    token = token,
+                                    password = params.savedPassword,
+                                    isMac = false,
+                                    statusLabel = "自动登录中…"
+                                )
+                            }
+                        } else {
+                            autoDetectHits = 0
+                        }
+                    }
                 }
                 if (autoSyncClipboard) {
                     val remoteText = RdpBridge.clipboardTake()
@@ -170,7 +211,9 @@ internal class SessionController(
     fun startQuickView(
         relay: String,
         deviceId: String? = null,
-        bitrateKbps: Int = 0
+        bitrateKbps: Int = 0,
+        savedPassword: String = "",
+        isMac: Boolean = false
     ): Boolean {
         val (w, h, scale) = desktop.beginSessionSpec()
         if (!RdpBridge.startQuickView(relay, w, h, scale, bitrateKbps)) return false
@@ -178,7 +221,18 @@ internal class SessionController(
         RdpBridge.setPresentFps(prefs.targetFps)
         RdpBridge.setAudioMuted(prefs.audioMuted)
         RdpBridge.setOutputSuppressed(appInBackground)
-        activeParams = ActiveParams("127.0.0.1", 0, "", "", "", relay, DeviceEntry.PROTO_QUICKVIEW, bitrateKbps)
+        activeParams = ActiveParams(
+            "127.0.0.1",
+            0,
+            "",
+            "",
+            "",
+            relay,
+            DeviceEntry.PROTO_QUICKVIEW,
+            bitrateKbps,
+            savedPassword,
+            isMac
+        )
         activeDeviceId = deviceId
         retryIndex = 0
         reconnecting = false
@@ -187,6 +241,11 @@ internal class SessionController(
         carriedRxBytes = 0L
         carriedTxBytes = 0L
         quickLoginPromptShown = false
+        quickUnlockAttemptCount = 0
+        quickUnlockBusy = false
+        autoDetectDone = false
+        autoDetectHits = 0
+        autoDetectTicks = 0
         inSession = true
         desktop.sessionActive = true
         desktop.visibility = View.VISIBLE
@@ -201,6 +260,11 @@ internal class SessionController(
         ui.removeCallbacks(retryRunnable)
         quickUnlockToken += 1
         quickLoginPromptShown = false
+        quickUnlockAttemptCount = 0
+        quickUnlockBusy = false
+        autoDetectDone = false
+        autoDetectHits = 0
+        autoDetectTicks = 0
         inSession = false
         reconnecting = false
         retryIndex = 0
@@ -239,47 +303,154 @@ internal class SessionController(
         stop("已取消重连")
     }
 
-    fun quickUnlock(password: String, isMac: Boolean) {
-        if (!inSession || password.isEmpty()) return
+    fun updateSavedPassword(password: String) {
+        activeParams = activeParams?.copy(savedPassword = password)
+    }
+
+    fun cancelQuickUnlock() {
         quickUnlockToken += 1
-        val token = quickUnlockToken
-        hud.showQuickLoginBanner(false)
-        Toast.makeText(context, "正在一键输入密码登录…", Toast.LENGTH_SHORT).show()
+        quickUnlockBusy = false
+        autoDetectDone = true
+    }
 
-        fun runStep(delayMs: Long, block: () -> Unit) {
-            ui.postDelayed({
-                if (inSession && quickUnlockToken == token) {
-                    block()
-                }
-            }, delayMs)
+    private fun isWindowsPasswordBoxVisible(): Boolean {
+        val frame = desktop.captureAnalysisFrame() ?: return false
+        val (bmp, norm) = frame
+        return try {
+            LockScreenDetector.detectWindowsPasswordBox(bmp, norm)
+        } finally {
+            bmp.recycle()
         }
+    }
 
+    private fun runUnlockStep(token: Int, delayMs: Long, block: () -> Unit) {
+        ui.postDelayed({
+            if (inSession && quickUnlockToken == token) {
+                block()
+            }
+        }, delayMs)
+    }
+
+    private fun submitPasswordAndVerify(
+        token: Int,
+        password: String,
+        isMac: Boolean,
+        statusLabel: String
+    ) {
+        hud.showQuickLoginBanner(true, busy = true, label = statusLabel)
         if (isMac) {
-            runStep(0L) {
+            runUnlockStep(token, 0L) {
                 RdpBridge.key(0x01, true)
                 RdpBridge.key(0x01, false)
             }
-            runStep(400L) { RdpBridge.text(password) }
-            runStep(520L) {
+            runUnlockStep(token, 400L) { RdpBridge.text(password) }
+            runUnlockStep(token, 520L) {
                 RdpBridge.key(0x1C, true)
                 RdpBridge.key(0x1C, false)
             }
-        } else {
-            runStep(0L) {
-                RdpBridge.key(0x39, true)
-                RdpBridge.key(0x39, false)
+            runUnlockStep(token, 1200L) {
+                quickUnlockBusy = false
+                hud.showQuickLoginBanner(true, busy = false, label = "重试登录")
             }
-            runStep(550L) { RdpBridge.shortcut(0x1D, 0x1E) }
-            runStep(620L) {
+        } else {
+            runUnlockStep(token, 0L) { RdpBridge.shortcut(0x1D, 0x1E) }
+            runUnlockStep(token, 70L) {
                 RdpBridge.key(0x0E, true)
                 RdpBridge.key(0x0E, false)
             }
-            runStep(700L) { RdpBridge.text(password) }
-            runStep(820L) {
+            runUnlockStep(token, 150L) { RdpBridge.text(password) }
+            runUnlockStep(token, 280L) {
                 RdpBridge.key(0x1C, true)
                 RdpBridge.key(0x1C, false)
             }
+            runUnlockStep(token, 1600L) {
+                quickUnlockBusy = false
+                if (!isWindowsPasswordBoxVisible()) {
+                    hud.showQuickLoginBanner(false)
+                } else {
+                    hud.showQuickLoginBanner(true, busy = false, label = "重试登录")
+                }
+            }
         }
+    }
+
+    fun quickUnlock(password: String, isMac: Boolean) {
+        if (!inSession || password.isEmpty() || quickUnlockBusy) return
+        autoDetectDone = true
+        quickUnlockBusy = true
+        quickUnlockToken += 1
+        quickUnlockAttemptCount += 1
+        val token = quickUnlockToken
+        val isRetry = quickUnlockAttemptCount > 1
+
+        if (isMac) {
+            submitPasswordAndVerify(token, password, isMac = true, statusLabel = "正在登录…")
+            return
+        }
+
+        if (isRetry) {
+            hud.showQuickLoginBanner(true, busy = true, label = "正在登录…")
+            runUnlockStep(token, 0L) {
+                RdpBridge.key(0x01, true)
+                RdpBridge.key(0x01, false)
+            }
+            runUnlockStep(token, 120L) {
+                RdpBridge.key(0x39, true)
+                RdpBridge.key(0x39, false)
+            }
+            runUnlockStep(token, 650L) { RdpBridge.shortcut(0x1D, 0x1E) }
+            runUnlockStep(token, 720L) {
+                RdpBridge.key(0x0E, true)
+                RdpBridge.key(0x0E, false)
+            }
+            runUnlockStep(token, 800L) { RdpBridge.text(password) }
+            runUnlockStep(token, 920L) {
+                RdpBridge.key(0x1C, true)
+                RdpBridge.key(0x1C, false)
+            }
+            runUnlockStep(token, 2200L) {
+                quickUnlockBusy = false
+                if (!isWindowsPasswordBoxVisible()) {
+                    hud.showQuickLoginBanner(false)
+                } else {
+                    hud.showQuickLoginBanner(true, busy = false, label = "重试登录")
+                }
+            }
+            return
+        }
+
+        if (isWindowsPasswordBoxVisible()) {
+            submitPasswordAndVerify(token, password, isMac = false, statusLabel = "正在登录…")
+            return
+        }
+
+        hud.showQuickLoginBanner(true, busy = true, label = "等待密码框…")
+        runUnlockStep(token, 0L) {
+            RdpBridge.key(0x39, true)
+            RdpBridge.key(0x39, false)
+        }
+        fun pollWait(step: Int) {
+            runUnlockStep(token, 150L) {
+                if (isWindowsPasswordBoxVisible()) {
+                    runUnlockStep(token, 150L) {
+                        submitPasswordAndVerify(token, password, isMac = false, statusLabel = "正在登录…")
+                    }
+                    return@runUnlockStep
+                }
+                if (step == 8 || step == 16) {
+                    RdpBridge.key(0x39, true)
+                    RdpBridge.key(0x39, false)
+                }
+                if (step >= 34) {
+                    quickUnlockBusy = false
+                    hud.showQuickLoginBanner(true, busy = false, label = "重试登录")
+                    Toast.makeText(context, "未检测到密码框，可点击重试登录", Toast.LENGTH_SHORT).show()
+                } else {
+                    pollWait(step + 1)
+                }
+            }
+        }
+        pollWait(1)
     }
 
     fun sendClipboardToRemote() {

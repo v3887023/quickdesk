@@ -33,7 +33,8 @@ internal class SessionHudController(
     onCancelReconnect: () -> Unit,
     onSetQuickViewBitrate: (kbps: Int) -> Unit,
     onSendSas: () -> Unit,
-    onQuickLogin: () -> Unit
+    onQuickLogin: () -> Unit,
+    onDismissQuickLogin: () -> Unit
 ) {
     private val metrics = UiMetrics(context)
     private val overlayRoot = FrameLayout(context).apply {
@@ -46,6 +47,7 @@ internal class SessionHudController(
     private val reconnectBanner: LinearLayout
     private val reconnectText: TextView
     private val quickLoginBanner: LinearLayout
+    private val quickLoginBtn: TextView
     private val hideQuickLoginRunnable = Runnable { showQuickLoginBanner(false) }
     private val floatingBall: FrameLayout
     private val vmouseMini: FrameLayout
@@ -130,20 +132,20 @@ internal class SessionHudController(
             background = metrics.pillDrawable(0xD8141820.toInt(), 0x553B82F6)
             visibility = View.GONE
         }
-        val quickLoginBtn = metrics.makeChipButton(context, "一键登录", true) {
-            showQuickLoginBanner(false)
+        quickLoginBtn = metrics.makeChipButton(context, "一键登录", true) {
             onQuickLogin()
         }
         val dismissQuickLoginBtn = metrics.makeChipButton(context, "×", false) {
             showQuickLoginBanner(false)
+            onDismissQuickLogin()
         }
         quickLoginBanner.addView(quickLoginBtn)
         quickLoginBanner.addView(dismissQuickLoginBtn.withStartMargin(metrics.dp(6f)))
         overlayRoot.addView(
             quickLoginBanner,
             FrameLayout.LayoutParams(-2, -2).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                topMargin = metrics.dp(14f)
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                bottomMargin = metrics.dp(24f)
             }
         )
 
@@ -349,11 +351,20 @@ internal class SessionHudController(
         }
     }
 
-    fun showQuickLoginBanner(show: Boolean) {
+    fun showQuickLoginBanner(
+        show: Boolean,
+        busy: Boolean = false,
+        label: String = "一键登录"
+    ) {
         overlayRoot.removeCallbacks(hideQuickLoginRunnable)
         quickLoginBanner.visibility = if (show) View.VISIBLE else View.GONE
         if (show) {
-            overlayRoot.postDelayed(hideQuickLoginRunnable, 15_000L)
+            quickLoginBtn.text = label
+            quickLoginBtn.isEnabled = !busy
+            quickLoginBtn.alpha = if (busy) 0.65f else 1f
+            if (!busy) {
+                overlayRoot.postDelayed(hideQuickLoginRunnable, 20_000L)
+            }
         }
     }
 
@@ -447,6 +458,7 @@ internal class SessionHudController(
     private fun toggleKeyboard(open: Boolean) {
         kbdOpen = open
         if (open) {
+            showQuickLoginBanner(false)
             keyboardBar.visibility = View.VISIBLE
             onImeInsetChanged(currentImeBottomPx)
             keyboardBar.openInMode(KeyboardBarView.Mode.IME)
