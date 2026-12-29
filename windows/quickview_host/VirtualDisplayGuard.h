@@ -246,6 +246,64 @@ class VirtualDisplayGuard {
         return false;
     }
 
+    static bool isVirtualTarget(const DISPLAYCONFIG_PATH_INFO &p) {
+        DISPLAYCONFIG_TARGET_DEVICE_NAME tname{};
+        tname.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        tname.header.size = sizeof(tname);
+        tname.header.adapterId = p.targetInfo.adapterId;
+        tname.header.id = p.targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&tname.header) != ERROR_SUCCESS)
+            return false;
+        const wchar_t *fn = tname.monitorFriendlyDeviceName;
+        const wchar_t *dp = tname.monitorDevicePath;
+        return containsInsensitive(fn, L"Parsec") ||
+               containsInsensitive(fn, L"GameViewer") ||
+               containsInsensitive(fn, L"MuMu") ||
+               containsInsensitive(fn, L"Virtual Display") ||
+               containsInsensitive(dp, L"PSCCDD0") ||
+               containsInsensitive(dp, L"VDD");
+    }
+
+    static bool buildPhysicalRestorePaths(std::vector<DISPLAYCONFIG_PATH_INFO> &outPaths) {
+        outPaths.clear();
+        UINT32 np = 0, nm = 0;
+        if (GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &np, &nm) != ERROR_SUCCESS || np == 0)
+            return false;
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths(np);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(std::max<UINT32>(nm, 1));
+        if (QueryDisplayConfig(QDC_ALL_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) != ERROR_SUCCESS)
+            return false;
+        paths.resize(np);
+
+        auto sameLuid = [](const LUID &a, const LUID &b) {
+            return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+        };
+        std::vector<std::pair<LUID, UINT32>> seenTargets;
+        std::vector<std::pair<LUID, UINT32>> usedSources;
+
+        for (auto p : paths) {
+            if (!p.targetInfo.targetAvailable || isVirtualTarget(p))
+                continue;
+            bool dupTarget = std::any_of(seenTargets.begin(), seenTargets.end(), [&](const auto &kv) {
+                return sameLuid(kv.first, p.targetInfo.adapterId) && kv.second == p.targetInfo.id;
+            });
+            bool dupSource = std::any_of(usedSources.begin(), usedSources.end(), [&](const auto &kv) {
+                return sameLuid(kv.first, p.sourceInfo.adapterId) && kv.second == p.sourceInfo.id;
+            });
+            if (dupTarget || dupSource)
+                continue;
+            seenTargets.emplace_back(p.targetInfo.adapterId, p.targetInfo.id);
+            usedSources.emplace_back(p.sourceInfo.adapterId, p.sourceInfo.id);
+            p.flags = DISPLAYCONFIG_PATH_ACTIVE;
+            p.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            p.sourceInfo.statusFlags = 0;
+            p.targetInfo.statusFlags = 0;
+            outPaths.push_back(p);
+        }
+        return !outPaths.empty();
+    }
+
     static bool applyPrimaryModeAndDpi(UINT reqW, UINT reqH, int reqDpiPct, UINT &appliedW, UINT &appliedH) {
         HMONITOR hmon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
         if (!hmon)
@@ -304,18 +362,40 @@ class VirtualDisplayGuard {
             displayIdx_ = -1;
         }
         if (physicalDisconnected_) {
-            Sleep(400);
-            UINT32 np = 0, nm = 0;
-            if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS || np == 0) {
-                if (!origPaths_.empty()) {
-                    LONG rc = SetDisplayConfig(UINT32(origPaths_.size()), origPaths_.data(),
-                                               UINT32(origModes_.size()), origModes_.data(),
-                                               SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
-                    if (rc != ERROR_SUCCESS)
-                        SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
-                } else {
-                    SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+            Sleep(350);
+            auto applyWithRetry = [&](UINT32 np, DISPLAYCONFIG_PATH_INFO *paths,
+                                      UINT32 nm, DISPLAYCONFIG_MODE_INFO *modes, UINT32 flags) -> LONG {
+                LONG rc = ERROR_SUCCESS;
+                for (int attempt = 0; attempt < 3; ++attempt) {
+                    rc = SetDisplayConfig(np, paths, nm, modes, flags);
+                    if (rc == ERROR_SUCCESS)
+                        return rc;
+                    if (rc != ERROR_ACCESS_DENIED)
+                        break;
+                    Sleep(200);
+                    syncDesktop();
                 }
+                return rc;
+            };
+
+            LONG rc = ERROR_GEN_FAILURE;
+            if (!origPaths_.empty()) {
+                rc = applyWithRetry(UINT32(origPaths_.size()), origPaths_.data(),
+                                    UINT32(origModes_.size()), origModes_.data(),
+                                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+                fprintf(stderr, "VirtualDisplayGuard restore origPaths(%zu) rc=%ld\n", origPaths_.size(), rc);
+            }
+            if (rc != ERROR_SUCCESS) {
+                std::vector<DISPLAYCONFIG_PATH_INFO> physPaths;
+                if (buildPhysicalRestorePaths(physPaths)) {
+                    rc = applyWithRetry(UINT32(physPaths.size()), physPaths.data(), 0, nullptr,
+                                        SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+                    fprintf(stderr, "VirtualDisplayGuard restore physPaths(%zu) rc=%ld\n", physPaths.size(), rc);
+                }
+            }
+            if (rc != ERROR_SUCCESS) {
+                rc = applyWithRetry(0, nullptr, 0, nullptr, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+                fprintf(stderr, "VirtualDisplayGuard restore extend rc=%ld\n", rc);
             }
             physicalDisconnected_ = false;
             fprintf(stderr, "VirtualDisplayGuard restored physical displays\n");
@@ -406,6 +486,12 @@ public:
         syncDesktop();
         fprintf(stderr, "VirtualDisplayGuard desktop=%ls\n", ccdDeskName_.c_str());
         queryActiveConfig(origPaths_, origModes_);
+        bool hasRealOrig = std::any_of(origPaths_.begin(), origPaths_.end(),
+                                       [](const auto &p) { return !isVirtualTarget(p); });
+        if (!hasRealOrig && !origPaths_.empty()) {
+            origPaths_.clear();
+            origModes_.clear();
+        }
         bool headless = origPaths_.empty();
         bool physSupportsReq = (!headless && reqW >= 640 && reqH >= 480) ? primarySupportsMode(reqW, reqH) : true;
         if (!forceVirtualOnly && !headless && (reqW < 640 || reqH < 480 || physSupportsReq))
