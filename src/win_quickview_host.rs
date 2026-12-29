@@ -1118,6 +1118,27 @@ pub async fn handle_session(
     }
 
     let res = bridge_encrypted_tcp_with_stats(stream, local_tcp, cancel, Some(traffic.clone())).await;
+    let console_session_switched = spawned_console_sid.is_some_and(|sid| {
+        let cur = console_spawn::active_console_session_id();
+        sid != 0xFFFF_FFFF && cur != 0xFFFF_FFFF && cur != sid
+    });
+    if ACTIVE_QV_SESSIONS.load(Ordering::SeqCst) <= 1
+        && crate::config::load_config().host.quickview_lock_on_disconnect
+    {
+        if console_session_switched {
+            span.mark("win_skip_lock_session_switched");
+            (callbacks.on_log)(
+                "检测到控制台会话切换（锁屏解锁恢复用户会话），跳过断开自动锁屏以便客户端重连"
+                    .to_string(),
+            );
+        } else if console_spawn::lock_console_workstation() {
+            span.mark("win_lock_on_disconnect");
+            (callbacks.on_log)("QuickView 已断开，已先锁定本机屏幕再恢复显示器".to_string());
+            if use_virtual_display || host_cfg.quickview_privacy_screen {
+                tokio::time::sleep(Duration::from_millis(450)).await;
+            }
+        }
+    }
     child.graceful_stop(Duration::from_millis(2500)).await;
     if use_virtual_display {
         tokio::time::sleep(Duration::from_millis(350)).await;
@@ -1147,24 +1168,6 @@ pub async fn handle_session(
         tx_mb,
         avg_kbps as f64 / 1000.0
     ));
-    let console_session_switched = spawned_console_sid.is_some_and(|sid| {
-        let cur = console_spawn::active_console_session_id();
-        sid != 0xFFFF_FFFF && cur != 0xFFFF_FFFF && cur != sid
-    });
-    if ACTIVE_QV_SESSIONS.load(Ordering::SeqCst) == 0
-        && crate::config::load_config().host.quickview_lock_on_disconnect
-    {
-        if console_session_switched {
-            span.mark("win_skip_lock_session_switched");
-            (callbacks.on_log)(
-                "检测到控制台会话切换（锁屏解锁恢复用户会话），跳过断开自动锁屏以便客户端重连"
-                    .to_string(),
-            );
-        } else if console_spawn::lock_console_workstation() {
-            span.mark("win_lock_on_disconnect");
-            (callbacks.on_log)("QuickView 已断开，已自动锁定本机屏幕".to_string());
-        }
-    }
     res
 }
 

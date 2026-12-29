@@ -363,6 +363,7 @@ class VirtualDisplayGuard {
         }
         if (physicalDisconnected_) {
             Sleep(350);
+            syncDesktop();
             auto applyWithRetry = [&](UINT32 np, DISPLAYCONFIG_PATH_INFO *paths,
                                       UINT32 nm, DISPLAYCONFIG_MODE_INFO *modes, UINT32 flags) -> LONG {
                 LONG rc = ERROR_SUCCESS;
