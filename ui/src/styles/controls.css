@@ -16,7 +16,7 @@
   cursor: pointer;
   white-space: nowrap;
   box-shadow: var(--btn-sec-shadow);
-  transition: background 130ms ease, border-color 130ms ease, box-shadow 130ms ease, transform 90ms ease;
+  transition: background-color 130ms ease, border-color 130ms ease, box-shadow 130ms ease, transform 90ms ease;
 }
 
 .btn:hover:not(:disabled) {
@@ -34,16 +34,16 @@
 }
 
 .btn-primary {
-  background: var(--btn-primary-grad);
+  background-color: var(--btn-primary-bg);
+  background-image: none;
   color: var(--btn-primary-fg);
   border-color: transparent;
   box-shadow: var(--btn-primary-shadow);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--btn-primary-hover);
+  background-color: var(--btn-primary-hover);
   border-color: transparent;
-  filter: brightness(1.03);
 }
 
 .btn-ghost {

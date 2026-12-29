@@ -20,6 +20,13 @@ if (isTrayView) {
   document.body.classList.add("tray-mode");
 }
 
+window.addEventListener("contextmenu", (e) => {
+  const target = e.target as HTMLElement | null;
+  if (!target?.closest("input, textarea, [contenteditable='true']")) {
+    e.preventDefault();
+  }
+});
+
 const root = createRoot(document.getElementById("root")!);
 if (view === "tauri-workspace") {
   void import("./workspace-lab/Workspace").then(({ Workspace }) => root.render(<Workspace />));
