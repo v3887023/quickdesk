@@ -69,11 +69,19 @@ internal class HomeScreenView(
     private var lastVersionStatus: String? = null
     private var lastVersionHasUpdate: Boolean = false
     private var lastLayoutKey: Triple<Boolean, Boolean, Int> = layoutKey()
+    private var insetLeft = 0
+    private var insetTop = 0
+    private var insetRight = 0
+    private var insetBottom = 0
+    private var insetImeBottom = 0
 
     private val tabContainers = mutableListOf<ScrollView>()
     private val navPills = mutableListOf<FrameLayout>()
     private val navIcons = mutableListOf<ImageView>()
     private val navLabels = mutableListOf<TextView>()
+    private var contentHostView: FrameLayout? = null
+    private var sideNavRailView: LinearLayout? = null
+    private var bottomNavBarView: LinearLayout? = null
 
     // Topbar
     private lateinit var serverBadgeDot: View
@@ -163,6 +171,53 @@ internal class HomeScreenView(
         lastVersionStatus?.let { updateVersionStatus(it, lastVersionHasUpdate) }
     }
 
+    fun applySystemInsets(left: Int, top: Int, right: Int, bottom: Int, imeBottom: Int) {
+        insetLeft = left
+        insetTop = top
+        insetRight = right
+        insetBottom = bottom
+        insetImeBottom = imeBottom
+        updateContainerInsets()
+    }
+
+    private fun updateContainerInsets() {
+        val host = contentHostView ?: return
+        if (isLandscapeLayout()) {
+            setPadding(0, 0, 0, 0)
+            sideNavRailView?.let { rail ->
+                val baseW = if (isWideRail()) metrics.dp(168f) else metrics.dp(76f)
+                val targetW = baseW + insetLeft
+                if (rail.layoutParams?.width != targetW) {
+                    rail.layoutParams = (rail.layoutParams ?: LayoutParams(targetW, -1)).apply {
+                        width = targetW
+                    }
+                    rail.requestLayout()
+                }
+                val baseH = metrics.dp(if (isWideRail()) 10f else 8f)
+                rail.setPadding(
+                    baseH + insetLeft,
+                    metrics.dp(14f) + insetTop,
+                    baseH,
+                    metrics.dp(10f) + insetBottom
+                )
+            }
+            host.setPadding(0, insetTop, insetRight, maxOf(insetBottom, insetImeBottom))
+        } else {
+            setPadding(0, 0, 0, maxOf(0, insetImeBottom - insetBottom))
+            host.setPadding(insetLeft, insetTop, insetRight, 0)
+            bottomNavBarView?.let { bar ->
+                val targetH = metrics.dp(58f) + insetBottom
+                if (bar.layoutParams?.height != targetH) {
+                    bar.layoutParams = (bar.layoutParams ?: LayoutParams(-1, targetH)).apply {
+                        height = targetH
+                    }
+                    bar.requestLayout()
+                }
+                bar.setPadding(insetLeft, 0, insetRight, insetBottom)
+            }
+        }
+    }
+
     private fun rebuildUi() {
         removeAllViews()
         tabContainers.clear()
@@ -170,10 +225,14 @@ internal class HomeScreenView(
         navIcons.clear()
         navLabels.clear()
         segButtons.clear()
+        contentHostView = null
+        sideNavRailView = null
+        bottomNavBarView = null
 
         setBackgroundColor(theme.bgCanvas)
 
         val contentHost = FrameLayout(context)
+        contentHostView = contentHost
         val tab0 = buildDevicesTab()
         val tab1 = buildPairTab()
         val tab2 = buildSettingsTab()
@@ -183,16 +242,21 @@ internal class HomeScreenView(
         if (isLandscapeLayout()) {
             orientation = HORIZONTAL
             val railWidth = if (isWideRail()) metrics.dp(168f) else metrics.dp(76f)
-            addView(buildSideNavRail(), LayoutParams(railWidth, -1))
+            val rail = buildSideNavRail()
+            sideNavRailView = rail
+            addView(rail, LayoutParams(railWidth, -1))
             addView(makeVerticalHairline())
             addView(contentHost, LayoutParams(0, -1, 1f))
         } else {
             orientation = VERTICAL
             addView(contentHost, LayoutParams(-1, 0, 1f))
             addView(makeHairline())
-            addView(buildBottomNavBar(), LayoutParams(-1, metrics.dp(58f)))
+            val bar = buildBottomNavBar()
+            bottomNavBarView = bar
+            addView(bar, LayoutParams(-1, metrics.dp(58f)))
         }
         switchTab(activeTab)
+        updateContainerInsets()
     }
 
     private fun buildDevicesHeader(): LinearLayout {

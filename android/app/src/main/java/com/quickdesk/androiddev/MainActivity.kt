@@ -3,6 +3,8 @@ package com.quickdesk.androiddev
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -60,6 +62,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         metrics = UiMetrics(this)
         val initialPrefs = DisplayPreferences.load(this)
         currentTheme = QdTheme.resolve(this, initialPrefs.themeMode)
@@ -241,21 +253,20 @@ class MainActivity : AppCompatActivity() {
         )
         root.addView(homeView, FrameLayout.LayoutParams(-1, -1))
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
             val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            val navBottom = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
+            val safeLeft = maxOf(sys.left, cutout.left)
+            val safeTop = maxOf(sys.top, cutout.top)
+            val safeRight = maxOf(sys.right, cutout.right)
+            val safeBottom = maxOf(sys.bottom, cutout.bottom)
             if (session.inSession) {
                 homeView.setPadding(0, 0, 0, 0)
                 hud.onImeInsetChanged(imeBottom)
             } else {
                 hud.onImeInsetChanged(0)
-                val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
-                val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-                homeView.setPadding(
-                    maxOf(0, cutout.left - sysBars.left),
-                    0,
-                    maxOf(0, cutout.right - sysBars.right),
-                    maxOf(0, imeBottom - navBottom)
-                )
+                homeView.setPadding(0, 0, 0, 0)
+                homeView.applySystemInsets(safeLeft, safeTop, safeRight, safeBottom, imeBottom)
             }
             insets
         }
@@ -694,7 +705,7 @@ class MainActivity : AppCompatActivity() {
 
     @Suppress("DEPRECATION")
     private fun setImmersiveSystemBars(immersive: Boolean) {
-        WindowCompat.setDecorFitsSystemWindows(window, !immersive)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, root)
         if (immersive) {
             window.statusBarColor = 0xFF0B0D10.toInt()
@@ -704,16 +715,16 @@ class MainActivity : AppCompatActivity() {
             controller.hide(WindowInsetsCompat.Type.systemBars())
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         } else {
-            window.statusBarColor = currentTheme.bgCanvas
-            window.navigationBarColor = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-                currentTheme.bgCanvas
-            } else {
-                currentTheme.bgSurface
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
             }
             controller.isAppearanceLightStatusBars = !currentTheme.isDark
             controller.isAppearanceLightNavigationBars = !currentTheme.isDark
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
+        ViewCompat.requestApplyInsets(root)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
