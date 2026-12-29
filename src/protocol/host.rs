@@ -17,7 +17,9 @@ use crate::protocol::crypto::{
     KX_VERSION_LATEST,
 };
 use crate::protocol::proto::*;
-use crate::protocol::tunnel::{ensure_port, FramedPeerStream, RELAY_PORT, RENDEZVOUS_PORT};
+use crate::protocol::tunnel::{
+    ensure_port, FramedPeerStream, LAN_DIRECT_PORT, RELAY_PORT, RENDEZVOUS_PORT,
+};
 
 pub const SHARE_HOST: &str = "__qd_share_v1__";
 pub const MAC_HOST: &str = "__qd_mac_v1__";
@@ -194,7 +196,10 @@ pub(super) async fn register_once(
                             {
                                 let local_mangled = tcp
                                     .local_addr()
-                                    .map(AddrMangle::encode)
+                                    .map(|mut a| {
+                                        a.set_port(LAN_DIRECT_PORT);
+                                        AddrMangle::encode(a)
+                                    })
                                     .unwrap_or_default();
                                 let mut s = FramedPeerStream::new(tcp);
                                 let reply = RendezvousMessage {

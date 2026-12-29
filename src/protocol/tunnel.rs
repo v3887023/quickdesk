@@ -471,12 +471,31 @@ async fn establish_encrypted_peer(
 
     if !force_relay && !ph.socket_addr.is_empty() {
         let direct_addr = AddrMangle::decode(&ph.socket_addr);
-        if !direct_addr.ip().is_unspecified() && direct_addr.port() != 0 {
+        let is_private_v4 = matches!(direct_addr.ip(), std::net::IpAddr::V4(v4) if v4.is_private());
+        if is_private_v4 {
+            span.mark("lan_direct_connect");
+            if let Ok(Ok(tcp)) = timeout(
+                Duration::from_millis(700),
+                TcpStream::connect((direct_addr.ip(), LAN_DIRECT_PORT)),
+            )
+            .await
+            {
+                let _ = tcp.set_nodelay(true);
+                peer_stream = Some(FramedPeerStream::new(tcp));
+                mode_label = "局域网直连";
+            }
+        }
+        if peer_stream.is_none()
+            && !direct_addr.ip().is_unspecified()
+            && direct_addr.port() != 0
+            && !(is_private_v4 && direct_addr.port() == LAN_DIRECT_PORT)
+        {
             span.mark("direct_connect");
             match timeout(P2P_CONNECT_TIMEOUT, TcpStream::connect(direct_addr)).await {
                 Ok(Err(e)) => span.io("direct_error", &e),
                 Err(_) => span.mark("direct_timeout"),
                 Ok(Ok(tcp)) => {
+                    let _ = tcp.set_nodelay(true);
                     peer_stream = Some(FramedPeerStream::new(tcp));
                     mode_label = "P2P直连";
                 }
