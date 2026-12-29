@@ -11,14 +11,14 @@ fun resolveQuickDeskVersion(): String {
         val match = Regex("""(?m)^version\s*=\s*"([^"]+)"""").find(cargoFile.readText())
         if (match != null) return match.groupValues[1]
     }
-    return "0.2.8"
+    return "0.3.0"
 }
 
 fun computeVersionCode(versionName: String): Int {
     val parts = versionName.substringBefore('-').split('.')
     val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
-    val minor = parts.getOrNull(1)?.toIntOrNull() ?: 2
-    val patch = parts.getOrNull(2)?.toIntOrNull() ?: 8
+    val minor = parts.getOrNull(1)?.toIntOrNull() ?: 3
+    val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
     return major * 10000 + minor * 100 + patch
 }
 

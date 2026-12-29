@@ -160,8 +160,83 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies (macOS)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/relay-core -> target/macos-relay
+
+      - name: Build macOS QuickDesk.app
+        run: |
+          VERSION="${{ inputs.tag }}"
+          if [ -z "$VERSION" ]; then
+            if [ "${{ github.ref_type }}" = "tag" ]; then
+              VERSION="${{ github.ref_name }}"
+            else
+              VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+            fi
+          fi
+          VERSION="${VERSION#v}"
+          QUICKDESK_LOCAL_BUILD=1 QUICKDESK_SKIP_QUICKRDP=1 \
+            sh macos/quickview/desktop/build.sh target/macos-release "$VERSION" 1
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickdesk-macos-release
+          path: target/macos-release/quickdesk-macos-arm64.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies (Linux)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/relay-core -> crates/relay-core/target
+
+      - name: Build Linux QuickView Host & Agent
+        run: |
+          mkdir -p target/linux-release/stage
+          bash linux/quickview_host/build.sh target/linux-release/stage
+          cargo build --locked --release --manifest-path crates/relay-core/Cargo.toml --bin quickdesk-linux-agent
+          cp crates/relay-core/target/release/quickdesk-linux-agent target/linux-release/stage/quickdesk-linux-agent
+          cp linux/install.sh target/linux-release/stage/install.sh
+          chmod 755 target/linux-release/stage/quickdesk-linux-agent target/linux-release/stage/install.sh
+          tar -C target/linux-release/stage -czf target/linux-release/quickdesk-linux-x64.tar.gz \
+            quickdesk-linux-agent quickdesk-linux-host install.sh
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickdesk-linux-release
+          path: target/linux-release/quickdesk-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
   publish-release:
-    needs: [build-windows, build-android]
+    needs: [build-windows, build-android, build-macos, build-linux]
     if: github.event_name == 'push' || !inputs.verify_only
     runs-on: ubuntu-latest
     steps:
@@ -193,9 +268,11 @@ jobs:
           EXE="release-assets/quickdesk.exe"
           ZIP="release-assets/quickdesk-windows-x64.zip"
           APK="release-assets/quickdesk-android-arm64.apk"
+          MAC="release-assets/quickdesk-macos-arm64.zip"
+          LNX="release-assets/quickdesk-linux-x64.tar.gz"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$EXE" "$ZIP" "$APK" --clobber
+            gh release upload "$TAG" "$EXE" "$ZIP" "$APK" "$MAC" "$LNX" --clobber
           else
             PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
             if [ -n "$PREV_TAG" ]; then
@@ -206,8 +283,8 @@ Full Changelog: https://github.com/${{ github.repository }}/compare/${PREV_TAG}.
               NOTES="$(git log -n 15 --pretty=format:'- %s')"
             fi
             if [ -z "$NOTES" ]; then
-              gh release create "$TAG" "$EXE" "$ZIP" "$APK" --title "QuickDesk $TAG" --generate-notes
+              gh release create "$TAG" "$EXE" "$ZIP" "$APK" "$MAC" "$LNX" --title "QuickDesk $TAG" --generate-notes
             else
-              gh release create "$TAG" "$EXE" "$ZIP" "$APK" --title "QuickDesk $TAG" --notes "$NOTES"
+              gh release create "$TAG" "$EXE" "$ZIP" "$APK" "$MAC" "$LNX" --title "QuickDesk $TAG" --notes "$NOTES"
             fi
           fi

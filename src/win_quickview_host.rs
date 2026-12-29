@@ -1122,26 +1122,41 @@ pub async fn handle_session(
         let cur = console_spawn::active_console_session_id();
         sid != 0xFFFF_FFFF && cur != 0xFFFF_FFFF && cur != sid
     });
-    if ACTIVE_QV_SESSIONS.load(Ordering::SeqCst) <= 1
-        && crate::config::load_config().host.quickview_lock_on_disconnect
-    {
-        if console_session_switched {
-            span.mark("win_skip_lock_session_switched");
-            (callbacks.on_log)(
-                "检测到控制台会话切换（锁屏解锁恢复用户会话），跳过断开自动锁屏以便客户端重连"
-                    .to_string(),
-            );
-        } else if console_spawn::lock_console_workstation() {
+    let should_lock = ACTIVE_QV_SESSIONS.load(Ordering::SeqCst) <= 1
+        && crate::config::load_config().host.quickview_lock_on_disconnect;
+    if should_lock && console_session_switched {
+        span.mark("win_skip_lock_session_switched");
+        (callbacks.on_log)(
+            "检测到控制台会话切换（锁屏解锁恢复用户会话），跳过断开自动锁屏以便客户端重连"
+                .to_string(),
+        );
+        child.graceful_stop(Duration::from_millis(2500)).await;
+        if use_virtual_display {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+    } else if should_lock && in_session_zero {
+        if console_spawn::lock_console_workstation() {
             span.mark("win_lock_on_disconnect");
             (callbacks.on_log)("QuickView 已断开，已先锁定本机屏幕再恢复显示器".to_string());
             if use_virtual_display || host_cfg.quickview_privacy_screen {
                 tokio::time::sleep(Duration::from_millis(450)).await;
             }
         }
-    }
-    child.graceful_stop(Duration::from_millis(2500)).await;
-    if use_virtual_display {
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        child.graceful_stop(Duration::from_millis(2500)).await;
+        if use_virtual_display {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+    } else {
+        child.graceful_stop(Duration::from_millis(2500)).await;
+        if use_virtual_display {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+        if should_lock && console_spawn::lock_console_workstation() {
+            span.mark("win_lock_on_disconnect");
+            (callbacks.on_log)(
+                "QuickView 已断开（普通权限模式），已先恢复实体显示器再锁屏".to_string(),
+            );
+        }
     }
     drop(active_counter);
 
