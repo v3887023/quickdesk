@@ -384,25 +384,42 @@ pub fn detect_rustdesk_exe() -> Option<String> {
     None
 }
 
-/// Parse a QuickDesk pairing token such as `QD-729481503-482916` or `729481503 482916`.
+/// Parse a QuickDesk pairing token such as `QD-729481503-482916`, `QD-qd-mac-957d1cff-820104`,
+/// or `729481503 482916`.
 pub fn parse_pair_token(input: &str) -> Result<(String, String)> {
     let trimmed = input.trim();
-    let stripped = trimmed
-        .strip_prefix("QD-")
-        .or_else(|| trimmed.strip_prefix("qd-"))
-        .unwrap_or(trimmed);
-    let parts: Vec<&str> = stripped
-        .split(|c: char| c == '-' || c == ':' || c.is_whitespace())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if parts.len() != 2 {
-        return Err(anyhow!(
-            "配对口令格式应为 QD-<设备ID>-<6位配对码>（或直接填设备 ID 与 6 位配对码）"
-        ));
+    let sep_idx = trimmed
+        .rfind(|c: char| c == '-' || c == ':' || c.is_whitespace())
+        .ok_or_else(|| {
+            anyhow!("配对口令格式应为 QD-<设备ID>-<6位配对码>（或直接填设备 ID 与 6 位配对码）")
+        })?;
+    let sep_len = trimmed[sep_idx..]
+        .chars()
+        .next()
+        .map_or(1, char::len_utf8);
+    let left_raw = trimmed[..sep_idx]
+        .trim_end_matches(|c: char| c == '-' || c == ':' || c.is_whitespace())
+        .trim();
+    let code = trimmed[sep_idx + sep_len..].trim().to_string();
+
+    let peer_id = if let Some(rest) = left_raw.strip_prefix("QD-") {
+        rest
+    } else if left_raw.len() >= 3
+        && left_raw[..3].eq_ignore_ascii_case("qd-")
+        && !left_raw.to_ascii_lowercase().starts_with("qd-mac-")
+    {
+        &left_raw[3..]
+    } else {
+        left_raw
     }
-    let peer_id = parts[0].trim().to_string();
-    let code = parts[1].trim().to_string();
-    if peer_id.len() < 5 || code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+    .trim()
+    .to_string();
+
+    if peer_id.len() < 5
+        || peer_id.chars().any(char::is_whitespace)
+        || code.len() != 6
+        || !code.chars().all(|c| c.is_ascii_digit())
+    {
         return Err(anyhow!("设备 ID 或 6 位数字配对码格式不正确"));
     }
     Ok((peer_id, code))
@@ -604,6 +621,23 @@ mod tests {
         let (id2, code2) = parse_pair_token("729481503 001234").unwrap();
         assert_eq!(id2, "729481503");
         assert_eq!(code2, "001234");
+
+        let (id3, code3) = parse_pair_token("QD-qd-mac-957d1cff-820104").unwrap();
+        assert_eq!(id3, "qd-mac-957d1cff");
+        assert_eq!(code3, "820104");
+
+        let (id4, code4) = parse_pair_token("qd-mac-957d1cff-820104").unwrap();
+        assert_eq!(id4, "qd-mac-957d1cff");
+        assert_eq!(code4, "820104");
+
+        let (id5, code5) = parse_pair_token("qd-mac-957d1cff 820104").unwrap();
+        assert_eq!(id5, "qd-mac-957d1cff");
+        assert_eq!(code5, "820104");
+
+        let (id6, code6) = parse_pair_token("qd-qd-mac-957d1cff-820104").unwrap();
+        assert_eq!(id6, "qd-mac-957d1cff");
+        assert_eq!(code6, "820104");
+
         assert!(parse_pair_token("bad-token").is_err());
     }
 

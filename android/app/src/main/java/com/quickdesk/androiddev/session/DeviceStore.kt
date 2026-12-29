@@ -415,16 +415,21 @@ internal object DeviceStore {
             }
             return pid to codeTrim
         }
-        val stripped = tokenOrId.trim()
-            .removePrefix("QD-")
-            .removePrefix("qd-")
-        val parts = stripped.split('-', ':', ' ', '\t').filter { it.isNotEmpty() }
-        require(parts.size == 2) {
+        val trimmed = tokenOrId.trim()
+        val sepIdx = trimmed.indexOfLast { it == '-' || it == ':' || it.isWhitespace() }
+        require(sepIdx > 0) {
             "配对口令格式应为 QD-<设备ID>-<6位配对码>（或分栏填写）"
         }
-        val pid = parts[0].trim()
-        val code = parts[1].trim()
-        require(pid.length >= 5 && code.length == 6 && code.all { it.isDigit() }) {
+        val code = trimmed.substring(sepIdx + 1).trim()
+        val leftRaw = trimmed.substring(0, sepIdx).trim().trimEnd('-', ':', ' ', '\t')
+        val pid = when {
+            leftRaw.startsWith("QD-") -> leftRaw.removePrefix("QD-")
+            leftRaw.length >= 3 &&
+                leftRaw.substring(0, 3).equals("qd-", ignoreCase = true) &&
+                !leftRaw.lowercase().startsWith("qd-mac-") -> leftRaw.substring(3)
+            else -> leftRaw
+        }.trim()
+        require(pid.length >= 5 && pid.none { it.isWhitespace() } && code.length == 6 && code.all { it.isDigit() }) {
             "设备 ID 或 6 位数字配对码格式不正确"
         }
         return pid to code
