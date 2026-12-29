@@ -16,6 +16,9 @@ export function HostView({ snap, onToast }: HostViewProps) {
   );
   const hasServer =
     Boolean(snap.config.server.id_server.trim()) && Boolean(snap.config.server.key.trim());
+  const isServiceDegraded = Boolean(
+    snap.host_service_installed && snap.host_service_running === false
+  );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -29,6 +32,14 @@ export function HostView({ snap, onToast }: HostViewProps) {
               <span className="pill pill-indigo">
                 <span className="pill-dot" />
                 正在被「{controllerNames.join("、")}」控制
+              </span>
+            ) : snap.host_online && isServiceDegraded ? (
+              <span
+                className="pill"
+                style={{ background: "rgba(245, 158, 11, 0.16)", color: "#f59e0b" }}
+              >
+                <span className="pill-dot" style={{ background: "#f59e0b" }} />
+                降级在线（无锁屏权限）
               </span>
             ) : snap.host_online ? (
               <span className="pill pill-green">
@@ -64,6 +75,39 @@ export function HostView({ snap, onToast }: HostViewProps) {
         </div>
 
         <div className="card-body">
+          {isServiceDegraded && (
+            <div
+              className="setting-row"
+              style={{
+                background: "rgba(245, 158, 11, 0.1)",
+                border: "1px solid rgba(245, 158, 11, 0.28)",
+                borderRadius: 8,
+                padding: "8px 12px",
+                marginBottom: 4,
+              }}
+            >
+              <span style={{ fontSize: 12.5, color: "#f59e0b" }}>
+                SYSTEM 后台服务未运行，当前处于普通权限降级模式（锁屏无法解锁/无法恢复虚拟屏）
+              </span>
+              <button
+                className="btn btn-sm"
+                disabled={busyKey !== null}
+                onClick={async () => {
+                  setBusyKey("recover-system");
+                  try {
+                    const msg = await api.installHostAutostart(true);
+                    onToast("success", msg);
+                  } catch (e) {
+                    onToast("error", String(e));
+                  } finally {
+                    setBusyKey(null);
+                  }
+                }}
+              >
+                一键恢复 SYSTEM 服务
+              </button>
+            </div>
+          )}
           <div className="setting-row">
             <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
               <span style={{ color: "var(--text-secondary)", width: 84 }}>本机识别码</span>

@@ -122,9 +122,21 @@ pub fn start_host_impl(app: &AppHandle, backend: &Arc<AppBackend>) -> Result<(),
                     }
                 }
                 if !ready {
+                    let fallback_cancel = poll_cancel.child_token();
+                    let orig_status = fallback_cb.on_status.clone();
+                    let mut fallback_cb_wrapped = fallback_cb.clone();
+                    fallback_cb_wrapped.on_status = Arc::new(move |online: bool, status: String| {
+                        let text = if online && !status.starts_with("降级模式") {
+                            format!("降级模式（无锁屏权限）· {status}")
+                        } else {
+                            status
+                        };
+                        (orig_status)(online, text);
+                    });
+
                     let lan_shared = fallback_rt.clone();
-                    let lan_cancel = poll_cancel.clone();
-                    let lan_callbacks = fallback_cb.clone();
+                    let lan_cancel = fallback_cancel.clone();
+                    let lan_callbacks = fallback_cb_wrapped.clone();
                     tauri::async_runtime::spawn(async move {
                         crate::win_quickview_host::run_lan_direct_server(
                             lan_shared,
@@ -133,14 +145,47 @@ pub fn start_host_impl(app: &AppHandle, backend: &Arc<AppBackend>) -> Result<(),
                         )
                         .await;
                     });
-                    maintain(
-                        move || fallback_server.clone(),
-                        fallback_rt,
-                        poll_cancel,
-                        fallback_cb,
-                    )
-                    .await;
-                    return;
+                    let maintain_cancel = fallback_cancel.clone();
+                    let maintain_server = fallback_server.clone();
+                    let maintain_rt = fallback_rt.clone();
+                    let maintain_cb = fallback_cb_wrapped;
+                    tauri::async_runtime::spawn(async move {
+                        maintain(
+                            move || maintain_server.clone(),
+                            maintain_rt,
+                            maintain_cancel,
+                            maintain_cb,
+                        )
+                        .await;
+                    });
+
+                    let mut probe = tokio::time::interval(std::time::Duration::from_secs(5));
+                    probe.tick().await;
+                    let mut handed_over = false;
+                    loop {
+                        tokio::select! {
+                            _ = poll_cancel.cancelled() => {
+                                fallback_cancel.cancel();
+                                break;
+                            }
+                            _ = probe.tick() => {
+                                if tokio::task::spawn_blocking(|| crate::agent::query_system_agent("status"))
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    .is_some()
+                                {
+                                    fallback_cancel.cancel();
+                                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                                    handed_over = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !handed_over {
+                        return;
+                    }
                 }
 
                 let _ = tokio::task::spawn_blocking(|| crate::agent::query_system_agent("start"))
