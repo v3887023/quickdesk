@@ -2,6 +2,7 @@ package com.quickdesk.androiddev.home
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -65,6 +66,9 @@ internal class HomeScreenView(
     private var pairProtocol: String = DeviceEntry.PROTO_QUICKVIEW
     private var lastStatusMessage: String? = null
     private var lastStatusIsError: Boolean = false
+    private var lastVersionStatus: String? = null
+    private var lastVersionHasUpdate: Boolean = false
+    private var lastLayoutKey: Triple<Boolean, Boolean, Int> = layoutKey()
 
     private val tabContainers = mutableListOf<ScrollView>()
     private val navPills = mutableListOf<FrameLayout>()
@@ -106,14 +110,57 @@ internal class HomeScreenView(
         rebuildUi()
     }
 
+    private fun isLandscapeLayout(): Boolean {
+        val cfg = resources.configuration
+        return cfg.orientation == Configuration.ORIENTATION_LANDSCAPE && cfg.screenWidthDp >= 560
+    }
+
+    private fun isWideRail(): Boolean =
+        isLandscapeLayout() && resources.configuration.screenWidthDp >= 840
+
+    private fun deviceGridColumns(): Int = when {
+        !isLandscapeLayout() -> 1
+        resources.configuration.screenWidthDp >= 960 -> 3
+        else -> 2
+    }
+
+    private fun layoutKey(): Triple<Boolean, Boolean, Int> =
+        Triple(isLandscapeLayout(), isWideRail(), deviceGridColumns())
+
     fun applyTheme(newTheme: QdTheme) {
         if (theme == newTheme) return
         theme = newTheme
+        recreateLayoutPreservingState()
+    }
+
+    fun syncLayoutForConfig() {
+        val nextKey = layoutKey()
+        if (nextKey == lastLayoutKey) return
+        lastLayoutKey = nextKey
+        recreateLayoutPreservingState()
+    }
+
+    private fun recreateLayoutPreservingState() {
+        val savedId = if (::pairIdEdit.isInitialized) pairIdEdit.text.toString() else ""
+        val savedCode = if (::pairCodeEdit.isInitialized) pairCodeEdit.text.toString() else ""
+        val savedUser = if (::pairUserEdit.isInitialized) pairUserEdit.text.toString() else ""
+        val savedPass = if (::pairPassEdit.isInitialized) pairPassEdit.text.toString() else ""
+        val savedAlias = if (::pairAliasEdit.isInitialized) pairAliasEdit.text.toString() else ""
+
+        lastLayoutKey = layoutKey()
         rebuildUi()
+
+        if (savedId.isNotEmpty()) pairIdEdit.setText(savedId)
+        if (savedCode.isNotEmpty()) pairCodeEdit.setText(savedCode)
+        if (savedUser.isNotEmpty()) pairUserEdit.setText(savedUser)
+        if (savedPass.isNotEmpty()) pairPassEdit.setText(savedPass)
+        if (savedAlias.isNotEmpty()) pairAliasEdit.setText(savedAlias)
+
         renderDevicesList()
         updateRelaySettings(relaySettings)
         updateDisplayPreferences(displayPrefs)
         setStatus(lastStatusMessage, lastStatusIsError)
+        lastVersionStatus?.let { updateVersionStatus(it, lastVersionHasUpdate) }
     }
 
     private fun rebuildUi() {
@@ -126,43 +173,95 @@ internal class HomeScreenView(
 
         setBackgroundColor(theme.bgCanvas)
 
-        // 1. Scrollable Content Switcher (no fixed global topbar)
         val contentHost = FrameLayout(context)
         val tab0 = buildDevicesTab()
         val tab1 = buildPairTab()
         val tab2 = buildSettingsTab()
         tabContainers.addAll(listOf(tab0, tab1, tab2))
         tabContainers.forEach { contentHost.addView(it, FrameLayout.LayoutParams(-1, -1)) }
-        addView(contentHost, LayoutParams(-1, 0, 1f))
 
-        // 2. Bottom Navigation Bar
-        addView(makeHairline())
-        addView(buildBottomNavBar(), LayoutParams(-1, metrics.dp(58f)))
+        if (isLandscapeLayout()) {
+            orientation = HORIZONTAL
+            val railWidth = if (isWideRail()) metrics.dp(168f) else metrics.dp(76f)
+            addView(buildSideNavRail(), LayoutParams(railWidth, -1))
+            addView(makeVerticalHairline())
+            addView(contentHost, LayoutParams(0, -1, 1f))
+        } else {
+            orientation = VERTICAL
+            addView(contentHost, LayoutParams(-1, 0, 1f))
+            addView(makeHairline())
+            addView(buildBottomNavBar(), LayoutParams(-1, metrics.dp(58f)))
+        }
         switchTab(activeTab)
     }
 
     private fun buildDevicesHeader(): LinearLayout {
+        val landscape = isLandscapeLayout()
         val wrapper = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(0, 0, 0, metrics.dp(14f))
+            setPadding(0, 0, 0, metrics.dp(if (landscape) 12f else 14f))
         }
 
         val topRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val brandMark = ImageView(context).apply {
-            setImageResource(R.drawable.ic_quickdesk_mark)
-            scaleType = ImageView.ScaleType.FIT_CENTER
+        if (landscape) {
+            topRow.addView(TextView(context).apply {
+                text = "我的设备"
+                textSize = 18f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(theme.textPrimary)
+            })
+        } else {
+            val brandMark = ImageView(context).apply {
+                setImageResource(R.drawable.ic_quickdesk_mark)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            topRow.addView(brandMark, LayoutParams(metrics.dp(26f), metrics.dp(26f)))
+            topRow.addView(TextView(context).apply {
+                text = "QuickDesk"
+                textSize = 20f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(theme.textPrimary)
+                setPadding(metrics.dp(8f), 0, 0, 0)
+            }, LayoutParams(0, -2, 1f))
         }
-        topRow.addView(brandMark, LayoutParams(metrics.dp(26f), metrics.dp(26f)))
-        topRow.addView(TextView(context).apply {
-            text = "QuickDesk"
-            textSize = 20f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(theme.textPrimary)
-            setPadding(metrics.dp(8f), 0, 0, 0)
-        }, LayoutParams(0, -2, 1f))
+
+        // Server badge (inline in landscape, second row in portrait)
+        val serverBadge = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(metrics.dp(10f), metrics.dp(5f), metrics.dp(10f), metrics.dp(5f))
+            background = qdSecondaryButtonRipple(theme, metrics, 8f)
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                openRelayServerEditor()
+            }
+        }
+        serverBadgeDot = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(theme.pillAmberFg)
+            }
+        }
+        serverBadgeText = TextView(context).apply {
+            text = "未配置中继服务器"
+            textSize = 11.5f
+            setTextColor(theme.textSecondary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(metrics.dp(6f), 0, 0, 0)
+        }
+        serverBadge.addView(serverBadgeDot, LayoutParams(metrics.dp(6f), metrics.dp(6f)))
+        serverBadge.addView(serverBadgeText, LayoutParams(-2, -2))
+
+        if (landscape) {
+            topRow.addView(serverBadge, LayoutParams(-2, -2).apply { marginStart = metrics.dp(10f) })
+            topRow.addView(View(context), LayoutParams(0, 1, 1f))
+        }
 
         // Refresh button (.btn 34dp)
         refreshBtn = FrameLayout(context).apply {
@@ -210,36 +309,9 @@ internal class HomeScreenView(
         })
         wrapper.addView(topRow, LayoutParams(-1, -2))
 
-        // Subtle scrollable server badge row directly below title
-        val serverBadge = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            isFocusable = true
-            setPadding(metrics.dp(10f), metrics.dp(5f), metrics.dp(10f), metrics.dp(5f))
-            background = qdSecondaryButtonRipple(theme, metrics, 8f)
-            setOnClickListener {
-                it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                openRelayServerEditor()
-            }
+        if (!landscape) {
+            wrapper.addView(serverBadge, LayoutParams(-2, -2).apply { topMargin = metrics.dp(10f) })
         }
-        serverBadgeDot = View(context).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(theme.pillAmberFg)
-            }
-        }
-        serverBadgeText = TextView(context).apply {
-            text = "未配置中继服务器"
-            textSize = 11.5f
-            setTextColor(theme.textSecondary)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(metrics.dp(6f), 0, 0, 0)
-        }
-        serverBadge.addView(serverBadgeDot, LayoutParams(metrics.dp(6f), metrics.dp(6f)))
-        serverBadge.addView(serverBadgeText, LayoutParams(-2, -2))
-        wrapper.addView(serverBadge, LayoutParams(-2, -2).apply { topMargin = metrics.dp(10f) })
 
         return wrapper
     }
@@ -252,11 +324,12 @@ internal class HomeScreenView(
             scroll.visibility = if (idx == activeTab) View.VISIBLE else View.GONE
         }
         val icons = listOf(QdIcon.MONITOR, QdIcon.LINK, QdIcon.SETTINGS)
+        val activeRadius = if (isWideRail()) metrics.dpf(10f) else metrics.dpf(14f)
         for (i in 0..2) {
             val active = i == activeTab
             val color = if (active) theme.textPrimary else theme.textMuted
             navPills[i].background = if (active) {
-                qdRounded(theme.bgSubtle, radiusPx = metrics.dpf(14f))
+                qdRounded(theme.bgSubtle, radiusPx = activeRadius)
             } else {
                 null
             }
@@ -376,10 +449,16 @@ internal class HomeScreenView(
     // -------------------------------------------------------------------------
 
     private fun buildDevicesTab(): ScrollView {
+        val landscape = isLandscapeLayout()
         val scroll = ScrollView(context).apply { isFillViewport = true }
         val container = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(metrics.dp(16f), metrics.dp(16f), metrics.dp(16f), metrics.dp(24f))
+            setPadding(
+                metrics.dp(if (landscape) 20f else 16f),
+                metrics.dp(if (landscape) 14f else 16f),
+                metrics.dp(if (landscape) 20f else 16f),
+                metrics.dp(if (landscape) 18f else 24f)
+            )
         }
         scroll.addView(container, LayoutParams(-1, -2))
 
@@ -437,7 +516,13 @@ internal class HomeScreenView(
                 }
             }
             emptyCard.addView(goPairBtn, LayoutParams(-2, -2))
-            devicesListContainer.addView(emptyCard, LayoutParams(-1, -2))
+            if (isLandscapeLayout()) {
+                devicesListContainer.addView(emptyCard, LayoutParams(metrics.dp(460f), -2).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                })
+            } else {
+                devicesListContainer.addView(emptyCard, LayoutParams(-1, -2))
+            }
             return
         }
 
@@ -476,16 +561,44 @@ internal class HomeScreenView(
         devicesListContainer.addView(label, LayoutParams(-1, -2).apply {
             if (!firstGroup) topMargin = metrics.dp(16f)
         })
-        items.forEachIndexed { idx, entry ->
-            val isOnline = if (entry.mode == DeviceEntry.MODE_RELAY && onlineStatusKnown) {
-                onlineMap[entry.peerSummary] == true
-            } else {
-                true
+        val cols = deviceGridColumns()
+        if (cols <= 1) {
+            items.forEachIndexed { idx, entry ->
+                val isOnline = if (entry.mode == DeviceEntry.MODE_RELAY && onlineStatusKnown) {
+                    onlineMap[entry.peerSummary] == true
+                } else {
+                    true
+                }
+                devicesListContainer.addView(
+                    makeDeviceCard(entry, isOnline, onlineStatusKnown),
+                    LayoutParams(-1, -2).apply { if (idx > 0) topMargin = metrics.dp(10f) }
+                )
             }
-            devicesListContainer.addView(
-                makeDeviceCard(entry, isOnline, onlineStatusKnown),
-                LayoutParams(-1, -2).apply { if (idx > 0) topMargin = metrics.dp(10f) }
-            )
+        } else {
+            items.chunked(cols).forEachIndexed { rowIdx, rowItems ->
+                val row = LinearLayout(context).apply { orientation = HORIZONTAL }
+                rowItems.forEachIndexed { colIdx, entry ->
+                    val isOnline = if (entry.mode == DeviceEntry.MODE_RELAY && onlineStatusKnown) {
+                        onlineMap[entry.peerSummary] == true
+                    } else {
+                        true
+                    }
+                    row.addView(
+                        makeDeviceCard(entry, isOnline, onlineStatusKnown),
+                        LayoutParams(0, -1, 1f).apply {
+                            if (colIdx > 0) marginStart = metrics.dp(10f)
+                        }
+                    )
+                }
+                for (padIdx in rowItems.size until cols) {
+                    row.addView(View(context), LayoutParams(0, 1, 1f).apply {
+                        marginStart = metrics.dp(10f)
+                    })
+                }
+                devicesListContainer.addView(row, LayoutParams(-1, -2).apply {
+                    if (rowIdx > 0) topMargin = metrics.dp(10f)
+                })
+            }
         }
     }
 
@@ -512,9 +625,10 @@ internal class HomeScreenView(
             }
         }
 
-        // Left thumbnail preview (104dp x 66dp, rounded 10dp)
-        val thumbW = metrics.dp(104f)
-        val thumbH = metrics.dp(66f)
+        // Left thumbnail preview (84x54dp in grid, 104x66dp in single-column portrait)
+        val compactCard = deviceGridColumns() > 1
+        val thumbW = metrics.dp(if (compactCard) 84f else 104f)
+        val thumbH = metrics.dp(if (compactCard) 54f else 66f)
         val thumbFrame = FrameLayout(context).apply {
             background = qdRounded(0xFF141720.toInt(), theme.borderHairline, metrics.dp(1f), metrics.dpf(10f))
             clipToOutline = true
@@ -541,7 +655,7 @@ internal class HomeScreenView(
         // Middle metadata column
         val infoCol = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(metrics.dp(12f), 0, metrics.dp(6f), 0)
+            setPadding(metrics.dp(if (compactCard) 10f else 12f), 0, metrics.dp(6f), 0)
         }
         val topRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -645,49 +759,91 @@ internal class HomeScreenView(
     // -------------------------------------------------------------------------
 
     private fun buildPairTab(): ScrollView {
+        val landscape = isLandscapeLayout()
         val scroll = ScrollView(context).apply { isFillViewport = true }
         val container = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(metrics.dp(16f), metrics.dp(16f), metrics.dp(16f), metrics.dp(24f))
+            setPadding(
+                metrics.dp(if (landscape) 20f else 16f),
+                metrics.dp(if (landscape) 14f else 16f),
+                metrics.dp(if (landscape) 20f else 16f),
+                metrics.dp(if (landscape) 18f else 24f)
+            )
         }
         scroll.addView(container, LayoutParams(-1, -2))
-
-        container.addView(TextView(context).apply {
-            text = "中继配对"
-            textSize = 22f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(theme.textPrimary)
-        })
-        container.addView(TextView(context).apply {
-            text = "输入桌面端显示的设备 ID 与 6 位配对码"
-            textSize = 12.5f
-            setTextColor(theme.textSecondary)
-            setPadding(0, metrics.dp(4f), 0, metrics.dp(12f))
-        })
 
         pairServerPill = TextView(context).apply {
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(metrics.dp(12f), metrics.dp(9f), metrics.dp(12f), metrics.dp(9f))
+            setPadding(metrics.dp(12f), metrics.dp(if (landscape) 7f else 9f), metrics.dp(12f), metrics.dp(if (landscape) 7f else 9f))
             setOnClickListener { openRelayServerEditor() }
         }
-        container.addView(pairServerPill, LayoutParams(-1, -2))
+
+        if (landscape) {
+            val headerRow = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, metrics.dp(10f))
+            }
+            headerRow.addView(TextView(context).apply {
+                text = "中继配对"
+                textSize = 18f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(theme.textPrimary)
+            })
+            headerRow.addView(TextView(context).apply {
+                text = "输入桌面端设备 ID 与 6 位配对码"
+                textSize = 12f
+                setTextColor(theme.textSecondary)
+                setPadding(metrics.dp(10f), 0, 0, 0)
+            }, LayoutParams(0, -2, 1f))
+            headerRow.addView(pairServerPill, LayoutParams(-2, -2))
+            container.addView(headerRow, LayoutParams(-1, -2))
+        } else {
+            container.addView(TextView(context).apply {
+                text = "中继配对"
+                textSize = 22f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(theme.textPrimary)
+            })
+            container.addView(TextView(context).apply {
+                text = "输入桌面端显示的设备 ID 与 6 位配对码"
+                textSize = 12.5f
+                setTextColor(theme.textSecondary)
+                setPadding(0, metrics.dp(4f), 0, metrics.dp(12f))
+            })
+            container.addView(pairServerPill, LayoutParams(-1, -2))
+        }
 
         pairNoticeBanner = TextView(context).apply {
             textSize = 12.5f
             visibility = View.GONE
             setPadding(metrics.dp(12f), metrics.dp(9f), metrics.dp(12f), metrics.dp(9f))
         }
-        container.addView(pairNoticeBanner, LayoutParams(-1, -2).apply { topMargin = metrics.dp(10f) })
+        container.addView(pairNoticeBanner, LayoutParams(-1, -2).apply { topMargin = metrics.dp(if (landscape) 4f else 10f) })
 
         val formCard = LinearLayout(context).apply {
-            orientation = VERTICAL
+            orientation = if (landscape) HORIZONTAL else VERTICAL
             background = qdSurfaceCard(theme, metrics, 14f)
             setPadding(metrics.dp(16f), metrics.dp(16f), metrics.dp(16f), metrics.dp(16f))
         }
+        val leftCol = if (landscape) {
+            LinearLayout(context).apply { orientation = VERTICAL }.also {
+                formCard.addView(it, LayoutParams(0, -2, 1f).apply { marginEnd = metrics.dp(16f) })
+            }
+        } else {
+            formCard
+        }
+        val rightCol = if (landscape) {
+            LinearLayout(context).apply { orientation = VERTICAL }.also {
+                formCard.addView(it, LayoutParams(0, -2, 1f))
+            }
+        } else {
+            formCard
+        }
 
         // Token/ID row with Desktop-matched ClipboardPaste button
-        formCard.addView(TextView(context).apply {
+        leftCol.addView(TextView(context).apply {
             text = "设备 ID 或配对口令"
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
@@ -722,11 +878,11 @@ internal class HomeScreenView(
         }, FrameLayout.LayoutParams(metrics.dp(16f), metrics.dp(16f)).apply { gravity = Gravity.CENTER })
         idRow.addView(pairIdEdit, LayoutParams(0, metrics.dp(38f), 1f))
         idRow.addView(pasteBtn, LayoutParams(metrics.dp(38f), metrics.dp(38f)).apply { marginStart = metrics.dp(8f) })
-        formCard.addView(idRow, LayoutParams(-1, -2).apply { bottomMargin = metrics.dp(12f) })
+        leftCol.addView(idRow, LayoutParams(-1, -2).apply { bottomMargin = metrics.dp(12f) })
 
-        pairCodeEdit = makeFormInput(formCard, "6 位配对码（填了口令可留空）", "6 位数字配对码", InputType.TYPE_CLASS_NUMBER)
-        formCard.addView(makePrefLabel("连接方式"))
-        formCard.addView(makeSegmentedControl(
+        pairCodeEdit = makeFormInput(leftCol, "6 位配对码（填了口令可留空）", "6 位数字配对码", InputType.TYPE_CLASS_NUMBER)
+        leftCol.addView(makePrefLabel("连接方式"))
+        leftCol.addView(makeSegmentedControl(
             listOf(
                 "pair_proto_qv" to "QuickView（推荐）",
                 "pair_proto_rdp" to "RDP 桌面"
@@ -735,10 +891,10 @@ internal class HomeScreenView(
             pairProtocol = if (key == "pair_proto_rdp") DeviceEntry.PROTO_RDP else DeviceEntry.PROTO_QUICKVIEW
             applySegStyle("pair_proto_qv", pairProtocol == DeviceEntry.PROTO_QUICKVIEW)
             applySegStyle("pair_proto_rdp", pairProtocol == DeviceEntry.PROTO_RDP)
-        }, LayoutParams(-1, -2).apply { bottomMargin = metrics.dp(12f) })
-        pairUserEdit = makeFormInput(formCard, "Windows 用户名（可选）", "仅 RDP 需要，QuickView 可留空", InputType.TYPE_CLASS_TEXT)
-        pairPassEdit = makeFormInput(formCard, "Windows 密码（可选）", "仅 RDP 需要，QuickView 可留空", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        pairAliasEdit = makeFormInput(formCard, "设备备注名称（可选）", "留空自动使用电脑主机名", InputType.TYPE_CLASS_TEXT)
+        }, LayoutParams(-1, -2).apply { if (!landscape) bottomMargin = metrics.dp(12f) })
+        pairUserEdit = makeFormInput(rightCol, "Windows 用户名（可选）", "仅 RDP 需要，QuickView 可留空", InputType.TYPE_CLASS_TEXT)
+        pairPassEdit = makeFormInput(rightCol, "Windows 密码（可选）", "仅 RDP 需要，QuickView 可留空", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        pairAliasEdit = makeFormInput(rightCol, "设备备注名称（可选）", "留空自动使用电脑主机名", InputType.TYPE_CLASS_TEXT)
 
         pairSubmitBtn = TextView(context).apply {
             text = "配对并添加设备"
@@ -762,8 +918,8 @@ internal class HomeScreenView(
                 )
             }
         }
-        formCard.addView(pairSubmitBtn, LayoutParams(-1, -2).apply { topMargin = metrics.dp(4f) })
-        container.addView(formCard, LayoutParams(-1, -2).apply { topMargin = metrics.dp(12f) })
+        rightCol.addView(pairSubmitBtn, LayoutParams(-1, -2).apply { topMargin = metrics.dp(4f) })
+        container.addView(formCard, LayoutParams(-1, -2).apply { topMargin = metrics.dp(if (landscape) 8f else 12f) })
 
         val quickRow = LinearLayout(context).apply { orientation = HORIZONTAL }
         quickRow.addView(makeSecBtn("导入 JSON") { onImportJson() }, LayoutParams(0, metrics.dp(34f), 1f))
@@ -777,7 +933,7 @@ internal class HomeScreenView(
             makeSecBtn("局域网直连") { openDirectDialog() },
             LayoutParams(0, metrics.dp(34f), 1f).apply { marginStart = metrics.dp(8f) }
         )
-        container.addView(quickRow, LayoutParams(-1, -2).apply { topMargin = metrics.dp(14f) })
+        container.addView(quickRow, LayoutParams(-1, -2).apply { topMargin = metrics.dp(if (landscape) 10f else 14f) })
         return scroll
     }
 
@@ -809,20 +965,40 @@ internal class HomeScreenView(
     // -------------------------------------------------------------------------
 
     private fun buildSettingsTab(): ScrollView {
+        val landscape = isLandscapeLayout()
         val scroll = ScrollView(context).apply { isFillViewport = true }
         val container = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(metrics.dp(16f), metrics.dp(16f), metrics.dp(16f), metrics.dp(24f))
+            setPadding(
+                metrics.dp(if (landscape) 20f else 16f),
+                metrics.dp(if (landscape) 14f else 16f),
+                metrics.dp(if (landscape) 20f else 16f),
+                metrics.dp(if (landscape) 18f else 24f)
+            )
         }
         scroll.addView(container, LayoutParams(-1, -2))
 
         container.addView(TextView(context).apply {
             text = "设置"
-            textSize = 22f
+            textSize = if (landscape) 18f else 22f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(theme.textPrimary)
-            setPadding(0, 0, 0, metrics.dp(14f))
+            setPadding(0, 0, 0, metrics.dp(if (landscape) 10f else 14f))
         })
+
+        val leftCol: LinearLayout
+        val rightCol: LinearLayout
+        if (landscape) {
+            val colsRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+            leftCol = LinearLayout(context).apply { orientation = VERTICAL }
+            rightCol = LinearLayout(context).apply { orientation = VERTICAL }
+            colsRow.addView(leftCol, LayoutParams(0, -2, 1f).apply { marginEnd = metrics.dp(12f) })
+            colsRow.addView(rightCol, LayoutParams(0, -2, 1f))
+            container.addView(colsRow, LayoutParams(-1, -2))
+        } else {
+            leftCol = container
+            rightCol = container
+        }
 
         // Card 1: 外观主题 (Matches Desktop SettingsView)
         val themeCard = makeCard()
@@ -841,7 +1017,7 @@ internal class HomeScreenView(
             }
             onSaveDisplayPrefs(displayPrefs.copy(themeMode = mode))
         })
-        container.addView(themeCard, LayoutParams(-1, -2))
+        leftCol.addView(themeCard, LayoutParams(-1, -2))
 
         // Card 2: 中继服务器
         val serverCard = makeCard()
@@ -864,7 +1040,7 @@ internal class HomeScreenView(
             LayoutParams(0, metrics.dp(34f), 1f).apply { marginStart = metrics.dp(8f) }
         )
         serverCard.addView(serverBtnRow, LayoutParams(-1, -2))
-        container.addView(serverCard, LayoutParams(-1, -2).apply { topMargin = metrics.dp(12f) })
+        leftCol.addView(serverCard, LayoutParams(-1, -2).apply { topMargin = metrics.dp(if (landscape) 10f else 12f) })
 
         // Card 3: 本机身份
         val idCard = makeCard()
@@ -876,7 +1052,7 @@ internal class HomeScreenView(
                 onSaveRelaySettings(relaySettings.copy(clientName = newName))
             }
         }, LayoutParams(-1, metrics.dp(34f)).apply { topMargin = metrics.dp(10f) })
-        container.addView(idCard, LayoutParams(-1, -2).apply { topMargin = metrics.dp(12f) })
+        leftCol.addView(idCard, LayoutParams(-1, -2).apply { topMargin = metrics.dp(if (landscape) 10f else 12f) })
 
         // Card 4: 版本与更新
         val updateCard = makeCard()
@@ -886,9 +1062,9 @@ internal class HomeScreenView(
         updateCard.addView(makeSecBtn("检查更新") {
             onCheckUpdate()
         }, LayoutParams(-1, metrics.dp(34f)).apply { topMargin = metrics.dp(10f) })
-        container.addView(updateCard, LayoutParams(-1, -2).apply { topMargin = metrics.dp(12f) })
+        leftCol.addView(updateCard, LayoutParams(-1, -2).apply { topMargin = metrics.dp(if (landscape) 10f else 12f) })
 
-        // Card 4: 默认远控偏好
+        // Card 5: 默认远控偏好
         val prefCard = makeCard()
         prefCard.addView(makeCardTitle("默认远控偏好"))
         settingsDisplaySummaryText = TextView(context).apply {
@@ -959,18 +1135,131 @@ internal class HomeScreenView(
             onSaveDisplayPrefs(displayPrefs.copy(audioMuted = key == "sound_off"))
         }, LayoutParams(-1, -2).apply { topMargin = metrics.dp(8f) })
 
-        container.addView(prefCard, LayoutParams(-1, -2).apply { topMargin = metrics.dp(12f) })
+        rightCol.addView(prefCard, LayoutParams(-1, -2).apply {
+            if (!landscape) topMargin = metrics.dp(12f)
+        })
         return scroll
     }
 
     // -------------------------------------------------------------------------
-    // Bottom Navigation Bar
+    // Bottom / Side Navigation Bar
     // -------------------------------------------------------------------------
 
     fun updateVersionStatus(status: String, hasUpdate: Boolean) {
+        lastVersionStatus = status
+        lastVersionHasUpdate = hasUpdate
         if (!::settingsUpdateStatusText.isInitialized) return
         settingsUpdateStatusText.text = status
         settingsUpdateStatusText.setTextColor(if (hasUpdate) theme.pillIndigoFg else theme.textPrimary)
+    }
+
+    private fun buildSideNavRail(): LinearLayout {
+        val wide = isWideRail()
+        val rail = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setBackgroundColor(theme.bgSurface)
+            setPadding(
+                metrics.dp(if (wide) 10f else 8f),
+                metrics.dp(14f),
+                metrics.dp(if (wide) 10f else 8f),
+                metrics.dp(10f)
+            )
+        }
+
+        val brandRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = if (wide) Gravity.CENTER_VERTICAL else Gravity.CENTER
+            setPadding(if (wide) metrics.dp(8f) else 0, 0, 0, metrics.dp(14f))
+        }
+        brandRow.addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_quickdesk_mark)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }, LayoutParams(metrics.dp(24f), metrics.dp(24f)))
+        if (wide) {
+            brandRow.addView(TextView(context).apply {
+                text = "QuickDesk"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(theme.textPrimary)
+                setPadding(metrics.dp(8f), 0, 0, 0)
+            })
+        }
+        rail.addView(brandRow, LayoutParams(-1, -2))
+
+        val items = listOf("我的设备", "中继配对", "设置")
+        items.forEachIndexed { idx, title ->
+            if (wide) {
+                val pill = FrameLayout(context).apply {
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        switchTab(idx)
+                    }
+                }
+                val row = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(metrics.dp(10f), 0, metrics.dp(10f), 0)
+                }
+                val icon = ImageView(context)
+                val label = TextView(context).apply {
+                    text = title
+                    textSize = 12.5f
+                    setPadding(metrics.dp(10f), 0, 0, 0)
+                }
+                row.addView(icon, LayoutParams(metrics.dp(18f), metrics.dp(18f)))
+                row.addView(label, LayoutParams(-2, -2))
+                pill.addView(row, FrameLayout.LayoutParams(-1, -1))
+                navPills.add(pill)
+                navIcons.add(icon)
+                navLabels.add(label)
+                rail.addView(pill, LayoutParams(-1, metrics.dp(40f)).apply {
+                    if (idx > 0) topMargin = metrics.dp(4f)
+                })
+            } else {
+                val item = LinearLayout(context).apply {
+                    orientation = VERTICAL
+                    gravity = Gravity.CENTER
+                    isClickable = true
+                    isFocusable = true
+                    background = qdRipple(null, theme, metrics.dpf(12f))
+                    setPadding(0, metrics.dp(5f), 0, metrics.dp(5f))
+                    setOnClickListener {
+                        it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        switchTab(idx)
+                    }
+                }
+                val pill = FrameLayout(context)
+                val icon = ImageView(context)
+                pill.addView(icon, FrameLayout.LayoutParams(metrics.dp(18f), metrics.dp(18f)).apply {
+                    gravity = Gravity.CENTER
+                })
+                val label = TextView(context).apply {
+                    text = title
+                    textSize = 10.5f
+                    gravity = Gravity.CENTER
+                    setPadding(0, metrics.dp(3f), 0, 0)
+                }
+                navPills.add(pill)
+                navIcons.add(icon)
+                navLabels.add(label)
+                item.addView(pill, LayoutParams(metrics.dp(46f), metrics.dp(28f)))
+                item.addView(label, LayoutParams(-2, -2))
+                rail.addView(item, LayoutParams(-1, -2).apply {
+                    if (idx > 0) topMargin = metrics.dp(6f)
+                })
+            }
+        }
+
+        rail.addView(View(context), LayoutParams(-1, 0, 1f))
+        rail.addView(TextView(context).apply {
+            text = "v${BuildConfig.VERSION_NAME}"
+            textSize = 10f
+            setTextColor(theme.textMuted)
+            gravity = Gravity.CENTER
+        }, LayoutParams(-1, -2))
+        return rail
     }
 
     private fun buildBottomNavBar(): LinearLayout {
@@ -1067,6 +1356,11 @@ internal class HomeScreenView(
     private fun makeHairline(): View = View(context).apply {
         setBackgroundColor(theme.borderHairline)
         layoutParams = LayoutParams(-1, metrics.dp(1f).coerceAtLeast(1))
+    }
+
+    private fun makeVerticalHairline(): View = View(context).apply {
+        setBackgroundColor(theme.borderHairline)
+        layoutParams = LayoutParams(metrics.dp(1f).coerceAtLeast(1), -1)
     }
 
     private fun makeFormInput(

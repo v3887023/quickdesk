@@ -147,6 +147,7 @@ class MainActivity : AppCompatActivity() {
             hud.syncDisplayPreferences(globalPrefs, null, false)
             hud.onImeInsetChanged(0)
             homeView.visibility = View.VISIBLE
+            homeView.syncLayoutForConfig()
             ViewCompat.requestApplyInsets(root)
             setImmersiveSystemBars(false)
             devices = runCatching { DeviceStore.loadAll(this) }.getOrDefault(devices)
@@ -247,7 +248,14 @@ class MainActivity : AppCompatActivity() {
                 hud.onImeInsetChanged(imeBottom)
             } else {
                 hud.onImeInsetChanged(0)
-                homeView.setPadding(0, 0, 0, maxOf(0, imeBottom - navBottom))
+                val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+                val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+                homeView.setPadding(
+                    maxOf(0, cutout.left - sysBars.left),
+                    0,
+                    maxOf(0, cutout.right - sysBars.right),
+                    maxOf(0, imeBottom - navBottom)
+                )
             }
             insets
         }
@@ -697,7 +705,11 @@ class MainActivity : AppCompatActivity() {
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         } else {
             window.statusBarColor = currentTheme.bgCanvas
-            window.navigationBarColor = currentTheme.bgSurface
+            window.navigationBarColor = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                currentTheme.bgCanvas
+            } else {
+                currentTheme.bgSurface
+            }
             controller.isAppearanceLightStatusBars = !currentTheme.isDark
             controller.isAppearanceLightNavigationBars = !currentTheme.isDark
             controller.show(WindowInsetsCompat.Type.systemBars())
@@ -706,8 +718,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        homeView.syncLayoutForConfig()
         if (session.inSession) {
             desktop.post { desktop.checkDisplaySpec() }
+        } else {
+            setImmersiveSystemBars(false)
         }
     }
 
