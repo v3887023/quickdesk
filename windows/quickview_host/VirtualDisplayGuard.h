@@ -37,6 +37,7 @@ class VirtualDisplayGuard {
     std::thread heartbeatThread_;
     bool active_ = false;
     bool physicalDisconnected_ = false;
+    bool skipPhysicalRestore_ = false;
     int missingTargetCount_ = 0;
     UINT reqW_ = 0;
     UINT reqH_ = 0;
@@ -375,7 +376,7 @@ class VirtualDisplayGuard {
             vdd_ = INVALID_HANDLE_VALUE;
             displayIdx_ = -1;
         }
-        if (physicalDisconnected_) {
+        if (physicalDisconnected_ && !skipPhysicalRestore_) {
             DISPLAYCONFIG_PATH_INFO dummyPath{};
             for (int wait = 0; wait < 14; ++wait) {
                 if (!findVirtualTargetPath(dummyPath))
@@ -419,6 +420,9 @@ class VirtualDisplayGuard {
             }
             physicalDisconnected_ = false;
             fprintf(stderr, "VirtualDisplayGuard restored physical displays\n");
+        } else if (physicalDisconnected_) {
+            physicalDisconnected_ = false;
+            fprintf(stderr, "VirtualDisplayGuard skipped physical restore for hot-swap\n");
         }
         active_ = false;
         if (ccdDesk_) {
@@ -467,15 +471,6 @@ class VirtualDisplayGuard {
             return rc;
         };
 
-        if (reqW >= 640 && reqH >= 480) {
-            LONG rcExplicit = tryExplicitMode(w1, h1);
-            if (rcExplicit == ERROR_SUCCESS) {
-                fprintf(stderr, "VirtualDisplayGuard CCD switched (direct explicit %ux%u)\n", w1, h1);
-                return true;
-            }
-            fprintf(stderr, "VirtualDisplayGuard CCD direct explicit (%ux%u) rc=%ld\n", w1, h1, rcExplicit);
-        }
-
         LONG rc1 = ERROR_SUCCESS;
         for (int attempt = 0; attempt < 3; ++attempt) {
             rc1 = SetDisplayConfig(1, &p, 0, nullptr,
@@ -490,6 +485,15 @@ class VirtualDisplayGuard {
             syncDesktop();
         }
         fprintf(stderr, "VirtualDisplayGuard CCD attempt1 (no-mode) rc=%ld\n", rc1);
+
+        if (reqW >= 640 && reqH >= 480) {
+            LONG rcExplicit = tryExplicitMode(w1, h1);
+            if (rcExplicit == ERROR_SUCCESS) {
+                fprintf(stderr, "VirtualDisplayGuard CCD switched (direct explicit %ux%u)\n", w1, h1);
+                return true;
+            }
+            fprintf(stderr, "VirtualDisplayGuard CCD direct explicit (%ux%u) rc=%ld\n", w1, h1, rcExplicit);
+        }
 
         if (w1 != 1920 || h1 != 1080) {
             LONG rc3 = tryExplicitMode(1920, 1080);
@@ -640,6 +644,7 @@ public:
     bool isActive() const { return active_; }
     bool isPhysicalDisconnected() const { return physicalDisconnected_; }
     bool isTargetLost() const { return missingTargetCount_ >= 3; }
+    void skipPhysicalRestoreOnCleanup() { skipPhysicalRestore_ = true; }
 
     ~VirtualDisplayGuard() { cleanup(); }
 };

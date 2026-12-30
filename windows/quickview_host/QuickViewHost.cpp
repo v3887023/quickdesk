@@ -242,6 +242,10 @@ static LRESULT CALLBACK clipWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    if (msg == WM_CLOSE) {
+        PostQuitMessage(0);
+        return 0;
+    }
     if (msg == WM_TIMER) {
         if (g_clipCtx.privacy)
             g_clipCtx.privacy->refreshBounds();
@@ -606,7 +610,7 @@ int wmain(int argc, wchar_t **argv) {
             }
         }
         if (g_clipCtx.hwnd)
-            PostMessage(g_clipCtx.hwnd, WM_QUIT, 0, 0);
+            PostMessage(g_clipCtx.hwnd, WM_CLOSE, 0, 0);
         if (inputThread.joinable())
             inputThread.join();
         if (msgThread.joinable())
@@ -629,6 +633,8 @@ int wmain(int argc, wchar_t **argv) {
     CoUninitialize();
     WSACleanup();
     displayGuard.reset();
+    if (exitCode == kExitCodeReconnectNeeded && vddGuard)
+        vddGuard->skipPhysicalRestoreOnCleanup();
     vddGuard.reset();
     return exitCode;
 }

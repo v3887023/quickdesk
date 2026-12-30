@@ -245,7 +245,7 @@ jobs:
 
   publish-release:
     needs: [build-windows, build-android, build-macos, build-linux]
-    if: github.event_name == 'push' || !inputs.verify_only
+    if: ${{ always() && (github.event_name == 'push' || !inputs.verify_only) && needs.build-windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -273,14 +273,24 @@ jobs:
             fi
           fi
 
-          EXE="release-assets/quickdesk.exe"
-          ZIP="release-assets/quickdesk-windows-x64.zip"
-          APK="release-assets/quickdesk-android-arm64.apk"
-          MAC="release-assets/quickdesk-macos-arm64.zip"
-          LNX="release-assets/quickdesk-linux-x64.tar.gz"
+          ASSETS=()
+          for candidate in \
+            "release-assets/quickdesk.exe" \
+            "release-assets/quickdesk-windows-x64.zip" \
+            "release-assets/quickdesk-android-arm64.apk" \
+            "release-assets/quickdesk-macos-arm64.zip" \
+            "release-assets/quickdesk-linux-x64.tar.gz"; do
+            if [ -f "$candidate" ]; then
+              ASSETS+=("$candidate")
+            fi
+          done
+          if [ ! -f "release-assets/quickdesk.exe" ]; then
+            echo "Missing release-assets/quickdesk.exe" >&2
+            exit 1
+          fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$EXE" "$ZIP" "$APK" "$MAC" "$LNX" --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
             PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
             if [ -n "$PREV_TAG" ]; then
@@ -290,8 +300,8 @@ jobs:
               NOTES="$(git log -n 15 --pretty=format:'- %s')"
             fi
             if [ -z "$NOTES" ]; then
-              gh release create "$TAG" "$EXE" "$ZIP" "$APK" "$MAC" "$LNX" --title "QuickDesk $TAG" --generate-notes
+              gh release create "$TAG" "${ASSETS[@]}" --title "QuickDesk $TAG" --generate-notes
             else
-              gh release create "$TAG" "$EXE" "$ZIP" "$APK" "$MAC" "$LNX" --title "QuickDesk $TAG" --notes "$NOTES"
+              gh release create "$TAG" "${ASSETS[@]}" --title "QuickDesk $TAG" --notes "$NOTES"
             fi
           fi

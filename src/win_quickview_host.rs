@@ -1291,7 +1291,7 @@ pub async fn handle_session(
                             .to_string(),
                     );
                     span.mark("win_hotswap_start");
-                    child.graceful_stop(Duration::from_millis(3000)).await;
+                    child.graceful_stop(Duration::from_millis(1200)).await;
                     for _ in 0..40 {
                         if cancel.is_cancelled() {
                             break;
@@ -1302,7 +1302,7 @@ pub async fn handle_session(
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     if console_session_switched && !cancel.is_cancelled() {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     if cancel.is_cancelled() {
                         res = Ok(());
